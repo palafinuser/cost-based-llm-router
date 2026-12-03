@@ -1,6 +1,6 @@
 # Cost-Aware Model Router
 
-Phase 1 is a local FastAPI foundation for a future cost-aware LLM router. It validates chat requests, invokes a deterministic mock provider, records request metadata, and returns a normalized response. It deliberately does **not** implement intelligent routing, real LLM APIs, caching, cost optimization, or budgets.
+A local FastAPI foundation for a future cost-aware LLM router. It validates chat requests, invokes a deterministic mock provider, records request metadata, and returns a normalized response. It deliberately does **not** implement intelligent routing, real LLM APIs, caching, cost optimization, or budgets.
 
 ## Stack
 
