@@ -1,21 +1,28 @@
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
 from collections.abc import Generator
 
-from llm_router.config import settings
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
 
-engine = create_engine(
-    settings.database_url,
-    echo = True,    #logging reasons (dev)
-    pool_pre_ping = True,   #prevent stale connections
-)
+from llm_router.config import get_settings
 
-SessionLocal = sessionmaker(
-    bind = engine,
-    autoflush = False,
-    expire_on_commit = False,
-)
+
+def create_database_engine(database_url: str | None = None):
+    return create_engine(database_url or get_settings().database_url, pool_pre_ping=True)
+
+
+engine = create_database_engine()
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
 
 def get_db() -> Generator[Session, None, None]:
     with SessionLocal() as session:
         yield session
+
+
+def database_is_available() -> bool:
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False

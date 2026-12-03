@@ -1,36 +1,39 @@
 [project]
 name = "llm-router"
 version = "0.1.0"
-description = "Add your description here"
+description = "Phase 1 foundation for a cost-aware LLM router"
 readme = "README.md"
-authors = [
-    { name = "Shiv", email = "117908887+Dreamy-Keys@users.noreply.github.com" }
-]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
-    "alembic>=1.20.1",
-    "fastapi[standard]>=0.165.0",
-    "psycopg[binary]>=3.3.9",
-    "pydantic-settings>=2.16.3",
-    "sqlalchemy>=2.1.9",
-    "sqlmodel>=0.0.50",
-    "uvicorn[standard]>=0.54.0",
+    "alembic>=1.14",
+    "fastapi[standard]>=0.115",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.7",
+    "sqlalchemy>=2.0",
+    "uvicorn[standard]>=0.34",
 ]
 
 [project.scripts]
-llm-router = "llm_router:main"
+llm-router = "llm_router.main:run"
 
 [build-system]
-requires = ["uv_build>=0.12.7,<0.13.0"]
+requires = ["uv_build>=0.7,<0.8"]
 build-backend = "uv_build"
 
 [dependency-groups]
-dev = [
-    "httpx>=0.28.1",
-    "pytest>=9.2.0",
-    "ruff>=0.17.6",
-]
+dev = ["httpx>=0.28", "pytest>=8.3", "ruff>=0.9"]
 
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "E501"]
 
 [tool.fastapi]
-entrypoint = "src.llm_router.main:app"
+entrypoint = "llm_router.main:app"

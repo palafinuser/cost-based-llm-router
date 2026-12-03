@@ -1,24 +1,40 @@
-from fastapi import FastAPI, status, HTTPException, APIRouter, Depends
-from sqlalchemy.orm import Session
-from sqlalchemy import select
-from typing import Annotated
+import logging
 
-from llm_router.db.session import engine, get_db
-from llm_router.db.models.base import Base
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
-app = FastAPI()
-Base.metadata.create_all(bind=engine)
-dbSession = Annotated[Session, Depends(get_db)]
+from llm_router.api.routes import router
+from llm_router.config import get_settings
 
-@app.get("/")
-def root():
-    return {"message":"Cost-Based LLM Router [v0.0.1]"}
 
-@app.get("/health")
-def root():
-    return {"status":"ok"}
+def create_app() -> FastAPI:
+    settings = get_settings()
+    logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(message)s")
+    app = FastAPI(title=settings.app_name, version="0.1.0")
 
-@app.get("/test")
-def test(db: dbSession):
-    statement = select(1)
-    return db.scalars(statement).all()
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Invalid request",
+                    "request_id": None,
+                    "details": exc.errors(),
+                }
+            },
+        )
+
+    app.include_router(router)
+    return app
+
+
+app = create_app()
+
+
+def run() -> None:
+    import uvicorn
+
+    uvicorn.run("llm_router.main:app", host="127.0.0.1", port=8000, reload=True)
