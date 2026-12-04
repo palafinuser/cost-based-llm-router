@@ -15,7 +15,9 @@ class MockProvider(LLMProvider):
         self.latency_ms = latency_ms
 
     def generate(self, request: ChatRequest, model: str) -> ProviderResult:
-        if request.simulate_failure:
+        if request.simulate_failure and (
+            not request.simulate_failure_models or model in request.simulate_failure_models
+        ):
             raise ProviderUnavailableError("Mock failure requested")
         if model not in self.supported_models:
             raise ProviderUnavailableError(f"Unsupported mock model: {model}")

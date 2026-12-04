@@ -26,3 +26,8 @@ class ProviderRateLimitError(ProviderError):
 class InvalidProviderResponseError(ProviderError):
     code = "INVALID_PROVIDER_RESPONSE"
     public_message = "The provider returned an invalid response."
+
+
+class NoEligibleModelError(ProviderError):
+    code = "NO_ELIGIBLE_MODEL"
+    public_message = "No registered model satisfies the request requirements."

@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     default_routing_policy: str = "balanced"
     request_timeout_ms: int = Field(default=5000, gt=0)
     mock_latency_ms: int = Field(default=0, ge=0)
+    default_output_tokens: int = Field(default=32, gt=0)
+    balanced_cost_weight: float = Field(default=0.65, ge=0)
+    balanced_latency_weight: float = Field(default=0.35, ge=0)
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 

@@ -1,4 +1,4 @@
 from .base import Base
-from .entities import ModelConfiguration, RequestLog
+from .entities import ModelConfiguration, RequestAttempt, RequestLog
 
-__all__ = ["Base", "ModelConfiguration", "RequestLog"]
+__all__ = ["Base", "ModelConfiguration", "RequestAttempt", "RequestLog"]

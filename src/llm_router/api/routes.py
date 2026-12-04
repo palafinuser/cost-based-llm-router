@@ -6,12 +6,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from llm_router.config import Settings, get_settings
+from llm_router.db.repositories import ModelRegistryRepository
 from llm_router.db.session import database_is_available, get_db
 from llm_router.errors import ProviderError
 from llm_router.providers.mock import MockProvider
+from llm_router.providers.registry import ProviderRegistry
 from llm_router.schemas.requests import ChatRequest
-from llm_router.schemas.responses import ChatResponse, ErrorDetail, ErrorResponse
+from llm_router.schemas.responses import ChatResponse, ErrorDetail, ErrorResponse, ModelResponse
 from llm_router.services.chat_service import ChatService
+from llm_router.services.routing import CostEstimator, RoutingEngine
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -45,13 +48,16 @@ def chat(
     settings: Settings = Depends(get_settings),
 ) -> ChatResponse | JSONResponse:
     request_id = uuid4()
-    provider = MockProvider(latency_ms=settings.mock_latency_ms)
+    providers = ProviderRegistry([MockProvider(latency_ms=settings.mock_latency_ms)])
+    routing_engine = RoutingEngine(
+        CostEstimator(settings.default_output_tokens),
+        settings.balanced_cost_weight,
+        settings.balanced_latency_weight,
+    )
     try:
-        response = ChatService(provider, db, settings.default_model).chat(request, request_id)
+        response = ChatService(providers, db, routing_engine).chat(request, request_id)
     except ProviderError as error:
-        logger.warning(
-            "chat_failed request_id=%s provider=%s error=%s", request_id, provider.name, error.code
-        )
+        logger.warning("chat_failed request_id=%s error=%s", request_id, error.code)
         detail = ErrorResponse(
             error=ErrorDetail(code=error.code, message=error.public_message, request_id=request_id)
         )
@@ -67,3 +73,22 @@ def chat(
         response.latency_ms,
     )
     return response
+
+
+@router.get("/models", response_model=list[ModelResponse])
+def list_models(db: Session = Depends(get_db)) -> list[ModelResponse]:
+    return [
+        ModelResponse(
+            model_identifier=model.model_identifier,
+            provider=model.provider_name,
+            model_name=model.model_name,
+            quality_tier=model.quality_tier,
+            input_price_per_million=model.input_price_per_million,
+            output_price_per_million=model.output_price_per_million,
+            expected_latency_ms=model.expected_latency_ms,
+            max_context_tokens=model.max_context_tokens,
+            capabilities=model.capabilities,
+            enabled=model.enabled,
+        )
+        for model in ModelRegistryRepository(db).list_all()
+    ]

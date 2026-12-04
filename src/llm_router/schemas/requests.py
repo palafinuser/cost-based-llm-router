@@ -12,7 +12,9 @@ class ChatRequest(BaseModel):
     quality_requirement: Literal["basic", "standard", "high"] = "standard"
     max_cost: Decimal | None = Field(default=None, ge=0)
     max_latency_ms: int | None = Field(default=None, gt=0)
+    required_capabilities: set[str] = Field(default_factory=set)
     simulate_failure: bool = Field(default=False, exclude=True)
+    simulate_failure_models: set[str] = Field(default_factory=set, exclude=True)
 
     @field_validator("prompt")
     @classmethod

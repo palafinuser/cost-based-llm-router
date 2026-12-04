@@ -18,6 +18,9 @@ class RoutingInfo(BaseModel):
     provider: str
     reason: str
     fallback_used: bool = False
+    expected_latency_ms: int | None = Field(default=None, ge=0)
+    candidates: list[str] = Field(default_factory=list)
+    excluded: dict[str, str] = Field(default_factory=dict)
 
 
 class ChatResponse(BaseModel):
@@ -42,3 +45,16 @@ class ErrorDetail(BaseModel):
 class ErrorResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     error: ErrorDetail
+
+
+class ModelResponse(BaseModel):
+    model_identifier: str
+    provider: str
+    model_name: str
+    quality_tier: str
+    input_price_per_million: Decimal
+    output_price_per_million: Decimal
+    expected_latency_ms: int
+    max_context_tokens: int
+    capabilities: list[str]
+    enabled: bool

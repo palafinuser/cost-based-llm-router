@@ -5,6 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from llm_router.db.models import Base
+from llm_router.db.seed import seed_mock_models
 from llm_router.db.session import get_db
 from llm_router.main import app
 
@@ -19,6 +20,7 @@ def session():
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as db:
+        seed_mock_models(db)
         yield db
 
 
