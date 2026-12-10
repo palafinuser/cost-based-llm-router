@@ -13,6 +13,11 @@ def calculate_recorded_cost(
     if input_tokens is not None and output_tokens is not None:
         input_cost = Decimal(input_tokens) * model.input_price_per_million / Decimal(1_000_000)
         output_cost = Decimal(output_tokens) * model.output_price_per_million / Decimal(1_000_000)
-        usage_source = "simulated" if model.provider_name == "mock" else "provider"
+        if model.provider_name == "mock":
+            usage_source = "simulated"
+        elif model.provider_name == "ollama":
+            usage_source = "local"
+        else:
+            usage_source = "provider"
         return input_cost + output_cost, usage_source
     return estimated_cost, "estimated"

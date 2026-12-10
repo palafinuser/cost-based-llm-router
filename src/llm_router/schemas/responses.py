@@ -153,3 +153,25 @@ class ModelResponse(BaseModel):
     max_context_tokens: int
     capabilities: list[str]
     enabled: bool
+
+
+class ProviderStatusItem(BaseModel):
+    name: str
+    available: bool
+    models_available: int | None = None
+
+
+class ProvidersResponse(BaseModel):
+    providers: list[ProviderStatusItem]
+
+
+class OllamaDiscoveredModel(BaseModel):
+    model_name: str
+    registered: bool
+    enabled: bool
+    model_identifiers: list[str] = Field(default_factory=list)
+
+
+class OllamaDiscoveryResponse(BaseModel):
+    available: bool
+    models: list[OllamaDiscoveredModel]

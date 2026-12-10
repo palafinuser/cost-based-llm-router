@@ -10,3 +10,6 @@ class ProviderResult:
     output_tokens: int
     finish_reason: str = "stop"
     provider_request_id: str | None = None
+    total_duration_ms: float | None = None
+    prompt_eval_duration_ms: float | None = None
+    eval_duration_ms: float | None = None

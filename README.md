@@ -32,6 +32,9 @@ uv run pytest -p no:cacheprovider
 - `GET /ready` — returns 200 only when PostgreSQL is reachable.
 - `POST /chat` — validates, routes, checks cache/budget, invokes provider (with fallback), and records usage.
 - `GET /models` — returns models from the persistent registry.
+- `POST /models` — registers or updates a model in `model_configurations` (e.g., local Ollama models).
+- `GET /providers` — returns availability for registered providers (`mock`, `ollama`).
+- `GET /providers/ollama/models` — discovers locally installed Ollama models (`GET /api/tags`) and shows registration/enabled status.
 
 ### Caching
 - `POST /cache/cleanup` — deletes expired entries from `cache_entries` and returns `{"deleted_entries": N}`.
@@ -66,7 +69,7 @@ uv run pytest -p no:cacheprovider
 
 - **Pre-call `estimated_cost`:** Computed from whitespace token approximation and `DEFAULT_OUTPUT_TOKENS` (default `32`) for routing and budget reservation.
 - **Post-call `recorded_cost`:** Computed from provider-reported `input_tokens` and `output_tokens` using the model registry's per-million-token pricing.
-- **Simulated vs. Actual:** Mock provider usage is explicitly labeled `usage_source: "simulated"`. If a provider omits token counts, `recorded_cost` falls back to `estimated_cost` with `usage_source: "estimated"`. Cache hits record `recorded_cost: 0` and track savings separately in `avoided_cost` (`usage_source: "cache"`).
+- **Simulated vs. Local vs. Actual:** Mock provider usage is explicitly labeled `usage_source: "simulated"`. Local Ollama inference is labeled `usage_source: "local"` with `$0` API pricing by default. If a provider omits token counts, `recorded_cost` falls back to `estimated_cost` with `usage_source: "estimated"`. Cache hits record `recorded_cost: 0` and track savings separately in `avoided_cost` (`usage_source: "cache"`).
 
 ## Database Migrations
 
@@ -103,3 +106,64 @@ curl "http://127.0.0.1:8000/analytics/recent-requests?limit=10&offset=0"
 # 5. Clean up expired cache entries
 curl -X POST http://127.0.0.1:8000/cache/cleanup
 ```
+
+## Ollama Local Inference Setup
+
+1. **Install Ollama:** Download from [ollama.com](https://ollama.com) (or `winget install Ollama.Ollama` on Windows).
+2. **Start Ollama & pull a model:**
+   ```powershell
+   ollama serve
+   ollama pull llama3.2:1b
+   ollama list
+   ```
+3. **Check provider availability & discover local models:**
+   ```bash
+   curl http://127.0.0.1:8000/providers
+   curl http://127.0.0.1:8000/providers/ollama/models
+   ```
+4. **Register a local Ollama model with the router:**
+   ```bash
+   curl -X POST http://127.0.0.1:8000/models \
+     -H "Content-Type: application/json" \
+     -d '{
+       "model_identifier": "ollama-llama3.2-1b",
+       "provider_name": "ollama",
+       "model_name": "llama3.2:1b",
+       "quality_tier": "medium",
+       "expected_latency_ms": 800,
+       "max_context_tokens": 8192,
+       "capabilities": ["chat"],
+       "enabled": true
+     }'
+   ```
+5. **Submit a prompt to the local model:**
+   ```bash
+   curl -X POST http://127.0.0.1:8000/chat \
+     -H "Content-Type: application/json" \
+     -d '{"prompt": "Explain binary search in two sentences.", "model": "ollama-llama3.2-1b"}'
+   ```
+
+## Streamlit Testing Interface
+
+Install frontend dependencies and launch Streamlit (while FastAPI is running on `http://127.0.0.1:8000`):
+
+```powershell
+uv pip install -r frontend/requirements.txt
+uv run streamlit run frontend/app.py
+```
+
+Pages included: **Playground**, **Analytics**, **History**, **Budget and Cache**, and **Models**.
+
+## Local Benchmark Script
+
+Compare `mock-small`, `mock-large`, registered Ollama models, and `auto` routing policies on a fixed 5-prompt set:
+
+```powershell
+uv run python scripts/benchmark_local.py --output benchmark_results.csv
+```
+
+## Troubleshooting
+
+- **Ollama shows `available: false`:** Ensure `ollama serve` is running on `http://localhost:11434` (or update `OLLAMA_BASE_URL` in `.env`). Mock routing continues to work even when Ollama is offline.
+- **Ollama request times out:** Increase `OLLAMA_TIMEOUT_MS` in `.env` (default `30000`) for larger models or cold model loads.
+- **Database connection errors on `/ready`:** Ensure PostgreSQL is running (`docker compose up -d db`) and `uv run alembic upgrade head` has been applied.

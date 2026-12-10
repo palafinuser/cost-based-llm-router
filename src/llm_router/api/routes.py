@@ -9,9 +9,14 @@ from llm_router.config import Settings, get_settings
 from llm_router.db.repositories import ModelRegistryRepository
 from llm_router.db.session import database_is_available, get_db
 from llm_router.errors import ProviderError
-from llm_router.providers.mock import MockProvider
-from llm_router.providers.registry import ProviderRegistry
-from llm_router.schemas.requests import BudgetUpsertRequest, ChatRequest
+from llm_router.providers.ollama import OllamaProvider
+from llm_router.providers.registry import ProviderRegistry, build_provider_registry
+from llm_router.schemas.requests import (
+    BudgetUpsertRequest,
+    ChatRequest,
+    ModelRegisterRequest,
+    ModelStatusUpdateRequest,
+)
 from llm_router.schemas.responses import (
     AnalyticsOverviewResponse,
     BudgetResponse,
@@ -23,6 +28,10 @@ from llm_router.schemas.responses import (
     ErrorResponse,
     ModelAnalyticsItem,
     ModelResponse,
+    OllamaDiscoveredModel,
+    OllamaDiscoveryResponse,
+    ProvidersResponse,
+    ProviderStatusItem,
     RecentRequestsResponse,
 )
 from llm_router.services.analytics import AnalyticsService
@@ -56,14 +65,20 @@ def ready() -> dict[str, str] | JSONResponse:
     return {"status": "ready"}
 
 
+def get_provider_registry(
+    settings: Settings = Depends(get_settings),
+) -> ProviderRegistry:
+    return build_provider_registry(settings)
+
+
 @router.post("/chat", response_model=ChatResponse, responses={503: {"model": ErrorResponse}})
 def chat(
     request: ChatRequest,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    providers: ProviderRegistry = Depends(get_provider_registry),
 ) -> ChatResponse | JSONResponse:
     request_id = uuid4()
-    providers = ProviderRegistry([MockProvider(latency_ms=settings.mock_latency_ms)])
     routing_engine = RoutingEngine(
         CostEstimator(settings.default_output_tokens),
         settings.balanced_cost_weight,
@@ -114,6 +129,114 @@ def list_models(db: Session = Depends(get_db)) -> list[ModelResponse]:
         )
         for model in ModelRegistryRepository(db).list_all()
     ]
+
+
+@router.post("/models", response_model=ModelResponse, status_code=status.HTTP_201_CREATED)
+def register_model(
+    request: ModelRegisterRequest,
+    db: Session = Depends(get_db),
+) -> ModelResponse:
+    saved = ModelRegistryRepository(db).upsert(request.model_dump())
+    return ModelResponse(
+        model_identifier=saved.model_identifier,
+        provider=saved.provider_name,
+        model_name=saved.model_name,
+        quality_tier=saved.quality_tier,
+        input_price_per_million=saved.input_price_per_million,
+        output_price_per_million=saved.output_price_per_million,
+        expected_latency_ms=saved.expected_latency_ms,
+        max_context_tokens=saved.max_context_tokens,
+        capabilities=saved.capabilities,
+        enabled=saved.enabled,
+    )
+
+
+@router.patch(
+    "/models/{model_identifier}",
+    response_model=ModelResponse,
+    responses={404: {"model": ErrorResponse}},
+)
+def update_model_status(
+    model_identifier: str,
+    request: ModelStatusUpdateRequest,
+    db: Session = Depends(get_db),
+) -> ModelResponse | JSONResponse:
+    repo = ModelRegistryRepository(db)
+    existing = repo.get(model_identifier)
+    if existing is None:
+        error = ErrorResponse(
+            error=ErrorDetail(
+                code="MODEL_NOT_FOUND",
+                message=f"Model '{model_identifier}' is not registered.",
+            )
+        )
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=error.model_dump(mode="json"),
+        )
+    saved = repo.upsert({"model_identifier": model_identifier, "enabled": request.enabled})
+    return ModelResponse(
+        model_identifier=saved.model_identifier,
+        provider=saved.provider_name,
+        model_name=saved.model_name,
+        quality_tier=saved.quality_tier,
+        input_price_per_million=saved.input_price_per_million,
+        output_price_per_million=saved.output_price_per_million,
+        expected_latency_ms=saved.expected_latency_ms,
+        max_context_tokens=saved.max_context_tokens,
+        capabilities=saved.capabilities,
+        enabled=saved.enabled,
+    )
+
+
+@router.get("/providers", response_model=ProvidersResponse)
+def list_providers(
+    providers: ProviderRegistry = Depends(get_provider_registry),
+) -> ProvidersResponse:
+    items: list[ProviderStatusItem] = []
+    for provider in providers.list_providers():
+        if isinstance(provider, OllamaProvider):
+            available, count = provider.is_available()
+            items.append(
+                ProviderStatusItem(name=provider.name, available=available, models_available=count)
+            )
+        else:
+            items.append(ProviderStatusItem(name=provider.name, available=True))
+    return ProvidersResponse(providers=items)
+
+
+@router.get("/providers/ollama/models", response_model=OllamaDiscoveryResponse)
+def discover_ollama_models(
+    db: Session = Depends(get_db),
+    providers: ProviderRegistry = Depends(get_provider_registry),
+) -> OllamaDiscoveryResponse:
+    try:
+        provider = providers.get("ollama")
+        if not isinstance(provider, OllamaProvider):
+            return OllamaDiscoveryResponse(available=False, models=[])
+        installed = provider.list_local_models()
+    except ProviderError:
+        return OllamaDiscoveryResponse(available=False, models=[])
+
+    registered_ollama = [
+        m for m in ModelRegistryRepository(db).list_all() if m.provider_name == "ollama"
+    ]
+    by_model_name: dict[str, list] = {}
+    for model in registered_ollama:
+        by_model_name.setdefault(model.model_name, []).append(model)
+
+    discovered = []
+    for name in installed:
+        matches = by_model_name.get(name, [])
+        discovered.append(
+            OllamaDiscoveredModel(
+                model_name=name,
+                registered=bool(matches),
+                enabled=any(m.enabled for m in matches),
+                model_identifiers=[m.model_identifier for m in matches],
+            )
+        )
+    return OllamaDiscoveryResponse(available=True, models=discovered)
 
 
 @router.post("/cache/cleanup", response_model=CacheCleanupResponse)

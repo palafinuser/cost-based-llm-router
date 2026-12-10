@@ -32,3 +32,30 @@ class BudgetUpsertRequest(BaseModel):
     limit: Decimal = Field(ge=0)
     period: Literal["daily", "monthly"]
     enabled: bool = True
+
+
+class ModelRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_identifier: str = Field(min_length=1, max_length=128)
+    provider_name: Literal["ollama", "mock"] = "ollama"
+    model_name: str = Field(min_length=1, max_length=128)
+    quality_tier: Literal["low", "medium", "high"]
+    input_price_per_million: Decimal = Field(default=Decimal("0"), ge=0)
+    output_price_per_million: Decimal = Field(default=Decimal("0"), ge=0)
+    expected_latency_ms: int = Field(default=1000, ge=0)
+    max_context_tokens: int = Field(default=8192, gt=0)
+    capabilities: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+    @field_validator("model_identifier", "model_name")
+    @classmethod
+    def must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Value must not be blank")
+        return value
+
+
+class ModelStatusUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
