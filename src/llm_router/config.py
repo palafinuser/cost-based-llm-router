@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     default_output_tokens: int = Field(default=32, gt=0)
     balanced_cost_weight: float = Field(default=0.65, ge=0)
     balanced_latency_weight: float = Field(default=0.35, ge=0)
+    cache_enabled: bool = True
+    cache_ttl_seconds: int = Field(default=3600, gt=0)
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 

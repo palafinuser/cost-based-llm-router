@@ -31,3 +31,9 @@ class InvalidProviderResponseError(ProviderError):
 class NoEligibleModelError(ProviderError):
     code = "NO_ELIGIBLE_MODEL"
     public_message = "No registered model satisfies the request requirements."
+
+
+class BudgetExceededError(ProviderError):
+    code = "BUDGET_EXCEEDED"
+    public_message = "The configured spending budget has been exceeded."
+    http_status = 429

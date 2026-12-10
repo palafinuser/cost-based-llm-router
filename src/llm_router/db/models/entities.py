@@ -2,7 +2,18 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -41,7 +52,13 @@ class RequestLog(Base):
     status: Mapped[str] = mapped_column(String(32), index=True)
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
+    total_tokens: Mapped[int | None] = mapped_column(Integer)
     estimated_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    recorded_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    avoided_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    usage_source: Mapped[str | None] = mapped_column(String(32))
+    cache_hit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     expected_latency_ms: Mapped[int | None] = mapped_column(Integer)
     routing_policy: Mapped[str | None] = mapped_column(String(32))
@@ -66,3 +83,62 @@ class RequestAttempt(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CacheEntry(Base):
+    __tablename__ = "cache_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cache_key: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    model_identifier: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    response_payload: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
+    hit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class BudgetConfiguration(Base):
+    __tablename__ = "budget_configurations"
+    __table_args__ = (
+        CheckConstraint("limit_amount >= 0", name="ck_budget_limit_non_negative"),
+        CheckConstraint("period IN ('daily', 'monthly')", name="ck_budget_period_valid"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, default="global", nullable=False)
+    limit_amount: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    period: Mapped[str] = mapped_column(String(16), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class BudgetReservation(Base):
+    __tablename__ = "budget_reservations"
+    __table_args__ = (
+        CheckConstraint("reserved_amount >= 0", name="ck_reservation_amount_non_negative"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(index=True, nullable=False)
+    model_identifier: Mapped[str] = mapped_column(String(128), nullable=False)
+    reserved_amount: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    final_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

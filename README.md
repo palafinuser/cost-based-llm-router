@@ -1,6 +1,6 @@
 # Cost-Aware Model Router
 
-Phase 1 is a local FastAPI foundation for a future cost-aware LLM router. It validates chat requests, invokes a deterministic mock provider, records request metadata, and returns a normalized response. It deliberately does **not** implement intelligent routing, real LLM APIs, caching, cost optimization, or budgets.
+A FastAPI middleware gateway that routes LLM requests across registered models using cost, quality, and latency constraints, reuses compatible responses via a PostgreSQL-backed exact cache, enforces global spending budgets, and exposes usage/cost analytics.
 
 ## Stack
 
@@ -22,35 +22,84 @@ The API is available at `http://127.0.0.1:8000/docs`. Run checks with:
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest
+uv run pytest -p no:cacheprovider
 ```
 
 ## Endpoints
 
-- `GET /health` — process health; it never checks the database.
+### Core & Registry
+- `GET /health` — process health; never checks the database.
 - `GET /ready` — returns 200 only when PostgreSQL is reachable.
-- `POST /chat` — validates and processes a mock chat request.
+- `POST /chat` — validates, routes, checks cache/budget, invokes provider (with fallback), and records usage.
 - `GET /models` — returns models from the persistent registry.
 
-Example:
+### Caching
+- `POST /cache/cleanup` — deletes expired entries from `cache_entries` and returns `{"deleted_entries": N}`.
 
-```json
-POST /chat
-{"prompt":"Explain binary search.","policy":"balanced"}
+### Budget Management
+- `GET /budgets` — returns the global budget configuration and current period spending/remaining balance.
+- `PUT /budgets` — creates or updates the global budget (`limit`, `period`: `"daily"` | `"monthly"`, `enabled`).
+- `GET /budgets/usage` — returns configured budget, current spending, reserved amount, remaining budget, percentage consumed, processed request count, and rejected request count.
+
+### Analytics
+- `GET /analytics/overview` — totals for requests, successes, failures, rejections, cache hits/rate, tokens, recorded cost, estimated cache savings, average latency, and fallbacks.
+- `GET /analytics/models` — per-model request count, token usage, recorded cost, average latency, and failure count.
+- `GET /analytics/usage` — daily aggregated request count, token usage, recorded cost, and cache hits.
+- `GET /analytics/recent-requests?limit=20&offset=0` — paginated request metadata (no prompt text or secrets).
+
+## Request Execution Flow
+
+1. Validate the incoming `ChatRequest`.
+2. Run `RoutingEngine` to select an eligible model (`model: "auto"` or explicit model override).
+3. Check the exact-match response cache for the selected model and request parameters. On a hit, increment `hit_count`, record `avoided_cost` with `recorded_cost = 0` and `usage_source = "cache"`, and return without invoking a provider or reserving budget.
+4. On a cache miss, check and reserve the pre-call `estimated_cost` against the active global budget (`BudgetExceededError` returns HTTP 429 and logs `status="rejected"` without calling any provider).
+5. Invoke the selected provider. On retryable failures, release the failed reservation, select the next eligible fallback model, and re-verify the budget before invoking the fallback provider.
+6. Calculate `recorded_cost` from reported token usage and model pricing, settle the reservation, store successful responses in `cache_entries`, and persist the `request_logs` and `request_attempts` records.
+
+## Exact Response Caching
+
+- **Cache Key:** Deterministic SHA-256 hash of normalized `prompt`, `model_identifier`, `model_name`, `provider`, `quality_requirement`, sorted `required_capabilities`, `temperature`, and `max_tokens`.
+- **TTL Configuration:** Controlled via `CACHE_ENABLED` (default `true`) and `CACHE_TTL_SECONDS` (default `3600` seconds) in `.env` / `Settings`.
+- **Correctness:** Expired entries are never returned; failed or empty responses are never cached; cache hits do not create `request_attempts` rows.
+
+## Cost Accounting & Simulated Usage
+
+- **Pre-call `estimated_cost`:** Computed from whitespace token approximation and `DEFAULT_OUTPUT_TOKENS` (default `32`) for routing and budget reservation.
+- **Post-call `recorded_cost`:** Computed from provider-reported `input_tokens` and `output_tokens` using the model registry's per-million-token pricing.
+- **Simulated vs. Actual:** Mock provider usage is explicitly labeled `usage_source: "simulated"`. If a provider omits token counts, `recorded_cost` falls back to `estimated_cost` with `usage_source: "estimated"`. Cache hits record `recorded_cost: 0` and track savings separately in `avoided_cost` (`usage_source: "cache"`).
+
+## Database Migrations
+
+- `0001_phase1` — `model_configurations` and `request_logs`.
+- `0002_registry` — model pricing/capabilities, routing metadata, `request_attempts`, and mock model seed data.
+- `0003_response_cache` — `cache_entries` table with unique `cache_key` and expiration index.
+- `0004_budgets_and_accounting` — `budget_configurations`, `budget_reservations`, and accounting columns on `request_logs`.
+
+## Example `curl` Commands
+
+```bash
+# 1. Configure a monthly global budget
+curl -X PUT http://127.0.0.1:8000/budgets \
+  -H "Content-Type: application/json" \
+  -d '{"limit": 10.0, "period": "monthly", "enabled": true}'
+
+# 2. Send a chat request (cache miss)
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Explain binary search.", "policy": "cost_first"}'
+
+# 3. Repeat the same request (cache hit)
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Explain binary search.", "policy": "cost_first"}'
+
+# 4. Inspect budget usage and analytics
+curl http://127.0.0.1:8000/budgets/usage
+curl http://127.0.0.1:8000/analytics/overview
+curl http://127.0.0.1:8000/analytics/models
+curl http://127.0.0.1:8000/analytics/usage
+curl "http://127.0.0.1:8000/analytics/recent-requests?limit=10&offset=0"
+
+# 5. Clean up expired cache entries
+curl -X POST http://127.0.0.1:8000/cache/cleanup
 ```
-
-The response includes a UUID request id, simulated content, actual selected mock provider/model, estimated cost, simulated token usage, routing explanation, and latency. `model: "auto"` enables routing; any other model ID is an explicit override which must still meet hard constraints.
-
-## Routing and registry
-
-Migration `0002_registry` seeds two simulated models: `mock-small` (medium quality, lower cost and latency) and `mock-large` (high quality, higher cost and latency). The engine reads this metadata from `model_configurations`; it does not hardcode it.
-
-- `cost_first` selects the lowest estimated-cost eligible model.
-- `balanced` minimizes a normalized cost/latency score (default weights: 0.65 cost, 0.35 latency).
-- `quality_first` selects the highest configured quality, then uses cost as a tie-breaker.
-
-Eligibility enforces enabled state, quality tier, max latency, estimated max cost, prompt context size, and requested capabilities. Routing uses whitespace token approximation plus a configurable output allowance; provider-returned tokens remain separate actual simulated usage. Retryable provider failures try the next eligible model once per candidate and write every attempt to `request_attempts`.
-
-## Layout
-
-`src/llm_router/api` contains HTTP routes, `schemas` contains Pydantic contracts, `providers` holds the provider abstraction and mock implementation, `services` orchestrates requests, and `db` owns SQLAlchemy models/sessions/repositories. Alembic migrations are in `alembic/versions`.

@@ -1,10 +1,18 @@
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .models.entities import ModelConfiguration, RequestAttempt, RequestLog
+from .models.entities import (
+    BudgetConfiguration,
+    BudgetReservation,
+    CacheEntry,
+    ModelConfiguration,
+    RequestAttempt,
+    RequestLog,
+)
 
 
 class ModelRegistryRepository:
@@ -69,15 +77,31 @@ class RequestLogRepository:
         request_id: UUID,
         provider: str,
         model: str,
-        input_tokens: int,
-        output_tokens: int,
+        input_tokens: int | None,
+        output_tokens: int | None,
         estimated_cost: Decimal,
         latency_ms: int,
         expected_latency_ms: int | None = None,
         routing_policy: str | None = None,
         routing_reason: str | None = None,
         model_configuration_id: int | None = None,
+        *,
+        total_tokens: int | None = None,
+        recorded_cost: Decimal | None = None,
+        avoided_cost: Decimal | None = None,
+        usage_source: str | None = "simulated",
+        cache_hit: bool = False,
+        fallback_used: bool = False,
     ) -> RequestLog:
+        computed_total = (
+            total_tokens
+            if total_tokens is not None
+            else (
+                input_tokens + output_tokens
+                if input_tokens is not None and output_tokens is not None
+                else None
+            )
+        )
         return self.create(
             request_id=request_id,
             provider=provider,
@@ -85,7 +109,13 @@ class RequestLogRepository:
             status="completed",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            total_tokens=computed_total,
             estimated_cost=estimated_cost,
+            recorded_cost=recorded_cost if recorded_cost is not None else estimated_cost,
+            avoided_cost=avoided_cost,
+            usage_source=usage_source,
+            cache_hit=cache_hit,
+            fallback_used=fallback_used,
             latency_ms=latency_ms,
             expected_latency_ms=expected_latency_ms,
             routing_policy=routing_policy,
@@ -104,15 +134,25 @@ class RequestLogRepository:
         routing_policy: str | None = None,
         routing_reason: str | None = None,
         model_configuration_id: int | None = None,
+        *,
+        status: str = "failed",
+        estimated_cost: Decimal | None = None,
+        fallback_used: bool = False,
     ) -> RequestLog:
         return self.create(
             request_id=request_id,
             provider=provider,
             model=model,
-            status="failed",
+            status=status,
             input_tokens=None,
             output_tokens=None,
-            estimated_cost=None,
+            total_tokens=None,
+            estimated_cost=estimated_cost,
+            recorded_cost=Decimal("0"),
+            avoided_cost=None,
+            usage_source="none",
+            cache_hit=False,
+            fallback_used=fallback_used,
             latency_ms=latency_ms,
             expected_latency_ms=None,
             routing_policy=routing_policy,
@@ -158,3 +198,176 @@ class RequestAttemptRepository:
                 .order_by(RequestAttempt.id)
             )
         )
+
+
+class CacheRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get_by_key(self, cache_key: str) -> CacheEntry | None:
+        return self.session.scalar(select(CacheEntry).where(CacheEntry.cache_key == cache_key))
+
+    def upsert(
+        self,
+        cache_key: str,
+        model_identifier: str,
+        provider: str,
+        response_payload: dict[str, object],
+        expires_at: datetime,
+    ) -> CacheEntry:
+        entry = self.get_by_key(cache_key)
+        if entry is None:
+            entry = CacheEntry(
+                cache_key=cache_key,
+                model_identifier=model_identifier,
+                provider=provider,
+                response_payload=response_payload,
+                expires_at=expires_at,
+                hit_count=0,
+                last_accessed_at=None,
+            )
+            self.session.add(entry)
+        else:
+            entry.model_identifier = model_identifier
+            entry.provider = provider
+            entry.response_payload = response_payload
+            entry.expires_at = expires_at
+            entry.hit_count = 0
+            entry.last_accessed_at = None
+        self.session.commit()
+        self.session.refresh(entry)
+        return entry
+
+    def record_hit(self, entry: CacheEntry, accessed_at: datetime) -> CacheEntry:
+        entry.hit_count += 1
+        entry.last_accessed_at = accessed_at
+        self.session.commit()
+        self.session.refresh(entry)
+        return entry
+
+    def delete_expired(self, now: datetime | None = None) -> int:
+        cutoff = now or datetime.now(UTC)
+        result = self.session.execute(delete(CacheEntry).where(CacheEntry.expires_at <= cutoff))
+        self.session.commit()
+        return int(result.rowcount or 0)
+
+
+class BudgetRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get_global(self, *, lock: bool = False) -> BudgetConfiguration | None:
+        stmt = select(BudgetConfiguration).where(BudgetConfiguration.name == "global")
+        if (
+            lock
+            and self.session.bind is not None
+            and self.session.bind.dialect.name == "postgresql"
+        ):
+            stmt = stmt.with_for_update()
+        return self.session.scalar(stmt)
+
+    def upsert_global(
+        self,
+        limit_amount: Decimal,
+        period: str,
+        period_start: datetime,
+        period_end: datetime,
+        enabled: bool,
+    ) -> BudgetConfiguration:
+        record = self.get_global()
+        if record is None:
+            record = BudgetConfiguration(
+                name="global",
+                limit_amount=limit_amount,
+                period=period,
+                period_start=period_start,
+                period_end=period_end,
+                enabled=enabled,
+            )
+            self.session.add(record)
+        else:
+            record.limit_amount = limit_amount
+            record.period = period
+            record.period_start = period_start
+            record.period_end = period_end
+            record.enabled = enabled
+        self.session.commit()
+        self.session.refresh(record)
+        return record
+
+    def update_period(
+        self, budget: BudgetConfiguration, period_start: datetime, period_end: datetime
+    ) -> BudgetConfiguration:
+        budget.period_start = period_start
+        budget.period_end = period_end
+        self.session.commit()
+        self.session.refresh(budget)
+        return budget
+
+    def sum_spending(self, period_start: datetime, period_end: datetime) -> Decimal:
+        total = self.session.scalar(
+            select(func.coalesce(func.sum(RequestLog.recorded_cost), 0)).where(
+                RequestLog.status == "completed",
+                RequestLog.cache_hit.is_(False),
+                RequestLog.created_at >= period_start,
+                RequestLog.created_at < period_end,
+            )
+        )
+        return Decimal(str(total or 0))
+
+    def sum_active_reservations(self, period_start: datetime, period_end: datetime) -> Decimal:
+        total = self.session.scalar(
+            select(func.coalesce(func.sum(BudgetReservation.reserved_amount), 0)).where(
+                BudgetReservation.status == "active",
+                BudgetReservation.created_at >= period_start,
+                BudgetReservation.created_at < period_end,
+            )
+        )
+        return Decimal(str(total or 0))
+
+    def count_requests(self, period_start: datetime, period_end: datetime) -> tuple[int, int]:
+        processed = self.session.scalar(
+            select(func.count(RequestLog.id)).where(
+                RequestLog.status.in_(("completed", "failed")),
+                RequestLog.created_at >= period_start,
+                RequestLog.created_at < period_end,
+            )
+        )
+        rejected = self.session.scalar(
+            select(func.count(RequestLog.id)).where(
+                RequestLog.status == "rejected",
+                RequestLog.created_at >= period_start,
+                RequestLog.created_at < period_end,
+            )
+        )
+        return int(processed or 0), int(rejected or 0)
+
+    def create_reservation(
+        self, request_id: UUID, model_identifier: str, reserved_amount: Decimal
+    ) -> BudgetReservation:
+        reservation = BudgetReservation(
+            request_id=request_id,
+            model_identifier=model_identifier,
+            reserved_amount=reserved_amount,
+            status="active",
+        )
+        self.session.add(reservation)
+        self.session.commit()
+        self.session.refresh(reservation)
+        return reservation
+
+    def settle_reservation(
+        self, reservation: BudgetReservation, final_amount: Decimal
+    ) -> BudgetReservation:
+        reservation.status = "settled"
+        reservation.final_amount = final_amount
+        self.session.commit()
+        self.session.refresh(reservation)
+        return reservation
+
+    def release_reservation(self, reservation: BudgetReservation) -> BudgetReservation:
+        reservation.status = "released"
+        reservation.final_amount = Decimal("0")
+        self.session.commit()
+        self.session.refresh(reservation)
+        return reservation

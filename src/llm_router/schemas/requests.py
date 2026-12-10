@@ -13,6 +13,8 @@ class ChatRequest(BaseModel):
     max_cost: Decimal | None = Field(default=None, ge=0)
     max_latency_ms: int | None = Field(default=None, gt=0)
     required_capabilities: set[str] = Field(default_factory=set)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, gt=0)
     simulate_failure: bool = Field(default=False, exclude=True)
     simulate_failure_models: set[str] = Field(default_factory=set, exclude=True)
 
@@ -23,3 +25,10 @@ class ChatRequest(BaseModel):
         if not value:
             raise ValueError("Prompt must not be blank")
         return value
+
+
+class BudgetUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit: Decimal = Field(ge=0)
+    period: Literal["daily", "monthly"]
+    enabled: bool = True
