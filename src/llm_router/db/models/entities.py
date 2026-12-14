@@ -2,11 +2,13 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     Numeric,
@@ -58,6 +60,7 @@ class RequestLog(Base):
     avoided_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     usage_source: Mapped[str | None] = mapped_column(String(32))
     cache_hit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    cache_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     fallback_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     expected_latency_ms: Mapped[int | None] = mapped_column(Integer)
@@ -141,4 +144,32 @@ class BudgetReservation(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class SemanticCacheEntry(Base):
+    __tablename__ = "semantic_cache_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    prompt_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(768).with_variant(JSON(), "sqlite"), nullable=False
+    )
+    model_identifier: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    quality_requirement: Mapped[str] = mapped_column(String(16), nullable=False)
+    required_capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_payload: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
+    hit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )

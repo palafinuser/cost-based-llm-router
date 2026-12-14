@@ -32,6 +32,8 @@ class AnalyticsService:
                 func.coalesce(func.sum(RequestLog.avoided_cost), 0),
                 func.coalesce(func.avg(RequestLog.latency_ms), 0.0),
                 func.coalesce(func.sum(case((RequestLog.fallback_used.is_(True), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((RequestLog.cache_type == "exact", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((RequestLog.cache_type == "semantic", 1), else_=0)), 0),
             )
         ).one()
 
@@ -45,6 +47,8 @@ class AnalyticsService:
             failed_requests=int(row[2] or 0),
             rejected_requests=int(row[3] or 0),
             cache_hits=cache_hits,
+            exact_cache_hits=int(row[10] or 0),
+            semantic_cache_hits=int(row[11] or 0),
             cache_hit_rate=hit_rate,
             total_tokens_processed=int(row[5] or 0),
             total_recorded_cost=Decimal(str(row[6] or 0)),
@@ -131,6 +135,7 @@ class AnalyticsService:
                 total_tokens=record.total_tokens,
                 latency_ms=record.latency_ms,
                 cache_hit=record.cache_hit,
+                cache_type=record.cache_type,
                 fallback_used=record.fallback_used,
                 error_code=record.error_code,
                 created_at=record.created_at,

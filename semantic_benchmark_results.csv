@@ -1,0 +1,4 @@
+mode,total_requests,exact_hits,semantic_hits,provider_calls,provider_calls_avoided,false_positives,avg_total_latency_ms,avg_embed_latency_ms,avg_search_latency_ms
+no_cache,6,0,0,6,0,0,10.034,0.0,0.0
+exact,6,1,0,5,1,0,8.451,0.0,0.0
+semantic,6,1,1,4,2,0,9.334,0.005,0.5

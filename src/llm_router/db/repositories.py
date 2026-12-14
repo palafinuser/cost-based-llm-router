@@ -1,3 +1,4 @@
+import math
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -12,6 +13,7 @@ from .models.entities import (
     ModelConfiguration,
     RequestAttempt,
     RequestLog,
+    SemanticCacheEntry,
 )
 
 
@@ -91,6 +93,7 @@ class RequestLogRepository:
         avoided_cost: Decimal | None = None,
         usage_source: str | None = "simulated",
         cache_hit: bool = False,
+        cache_type: str | None = None,
         fallback_used: bool = False,
     ) -> RequestLog:
         computed_total = (
@@ -115,6 +118,7 @@ class RequestLogRepository:
             avoided_cost=avoided_cost,
             usage_source=usage_source,
             cache_hit=cache_hit,
+            cache_type=cache_type,
             fallback_used=fallback_used,
             latency_ms=latency_ms,
             expected_latency_ms=expected_latency_ms,
@@ -248,6 +252,187 @@ class CacheRepository:
     def delete_expired(self, now: datetime | None = None) -> int:
         cutoff = now or datetime.now(UTC)
         result = self.session.execute(delete(CacheEntry).where(CacheEntry.expires_at <= cutoff))
+        self.session.commit()
+        return int(result.rowcount or 0)
+
+
+def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    if len(vec_a) != len(vec_b) or not vec_a:
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+class SemanticCacheRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def _compatibility_filters(
+        self,
+        *,
+        embedding_model: str,
+        model_identifier: str,
+        model_name: str,
+        provider: str,
+        quality_requirement: str,
+        temperature: float | None,
+        max_tokens: int | None,
+    ) -> list[object]:
+        filters: list[object] = [
+            SemanticCacheEntry.embedding_model == embedding_model,
+            SemanticCacheEntry.model_identifier == model_identifier,
+            SemanticCacheEntry.model_name == model_name,
+            SemanticCacheEntry.provider == provider,
+            SemanticCacheEntry.quality_requirement == quality_requirement,
+        ]
+        if temperature is None:
+            filters.append(SemanticCacheEntry.temperature.is_(None))
+        else:
+            filters.append(SemanticCacheEntry.temperature == temperature)
+        if max_tokens is None:
+            filters.append(SemanticCacheEntry.max_tokens.is_(None))
+        else:
+            filters.append(SemanticCacheEntry.max_tokens == max_tokens)
+        return filters
+
+    def find_best_match(
+        self,
+        *,
+        query_embedding: list[float],
+        embedding_model: str,
+        model_identifier: str,
+        model_name: str,
+        provider: str,
+        quality_requirement: str,
+        required_capabilities: list[str],
+        temperature: float | None,
+        max_tokens: int | None,
+        similarity_threshold: float,
+        now: datetime,
+    ) -> tuple[SemanticCacheEntry, float] | None:
+        filters = self._compatibility_filters(
+            embedding_model=embedding_model,
+            model_identifier=model_identifier,
+            model_name=model_name,
+            provider=provider,
+            quality_requirement=quality_requirement,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        filters.append(SemanticCacheEntry.expires_at > now)
+        sorted_caps = sorted(required_capabilities)
+
+        if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
+            distance_expr = SemanticCacheEntry.embedding.cosine_distance(query_embedding)
+            max_distance = 1.0 - similarity_threshold
+            stmt = (
+                select(SemanticCacheEntry, distance_expr.label("distance"))
+                .where(*filters, distance_expr <= max_distance)
+                .order_by(distance_expr.asc())
+                .limit(10)
+            )
+            for entry, distance in self.session.execute(stmt):
+                if sorted(entry.required_capabilities or []) != sorted_caps:
+                    continue
+                similarity = 1.0 - float(distance)
+                if similarity >= similarity_threshold:
+                    return entry, similarity
+            return None
+
+        candidates = list(self.session.scalars(select(SemanticCacheEntry).where(*filters)))
+        best_entry: SemanticCacheEntry | None = None
+        best_similarity = -1.0
+        for entry in candidates:
+            if sorted(entry.required_capabilities or []) != sorted_caps:
+                continue
+            sim = _cosine_similarity(query_embedding, list(entry.embedding))
+            if sim >= similarity_threshold and sim > best_similarity:
+                best_similarity = sim
+                best_entry = entry
+        if best_entry is not None:
+            return best_entry, best_similarity
+        return None
+
+    def upsert(
+        self,
+        *,
+        prompt_hash: str,
+        embedding_model: str,
+        embedding: list[float],
+        model_identifier: str,
+        model_name: str,
+        provider: str,
+        quality_requirement: str,
+        required_capabilities: list[str],
+        temperature: float | None,
+        max_tokens: int | None,
+        response_payload: dict[str, object],
+        expires_at: datetime,
+    ) -> SemanticCacheEntry:
+        filters = self._compatibility_filters(
+            embedding_model=embedding_model,
+            model_identifier=model_identifier,
+            model_name=model_name,
+            provider=provider,
+            quality_requirement=quality_requirement,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        filters.append(SemanticCacheEntry.prompt_hash == prompt_hash)
+        sorted_caps = sorted(required_capabilities)
+
+        existing: SemanticCacheEntry | None = None
+        for candidate in self.session.scalars(select(SemanticCacheEntry).where(*filters)):
+            if sorted(candidate.required_capabilities or []) == sorted_caps:
+                existing = candidate
+                break
+
+        if existing is None:
+            entry = SemanticCacheEntry(
+                prompt_hash=prompt_hash,
+                embedding_model=embedding_model,
+                embedding=embedding,
+                model_identifier=model_identifier,
+                model_name=model_name,
+                provider=provider,
+                quality_requirement=quality_requirement,
+                required_capabilities=sorted_caps,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_payload=response_payload,
+                expires_at=expires_at,
+                hit_count=0,
+                last_accessed_at=None,
+            )
+            self.session.add(entry)
+        else:
+            existing.embedding = embedding
+            existing.response_payload = response_payload
+            existing.expires_at = expires_at
+            existing.hit_count = 0
+            existing.last_accessed_at = None
+            entry = existing
+
+        self.session.commit()
+        self.session.refresh(entry)
+        return entry
+
+    def record_hit(self, entry: SemanticCacheEntry, accessed_at: datetime) -> SemanticCacheEntry:
+        entry.hit_count += 1
+        entry.last_accessed_at = accessed_at
+        self.session.commit()
+        self.session.refresh(entry)
+        return entry
+
+    def delete_expired(self, now: datetime | None = None) -> int:
+        cutoff = now or datetime.now(UTC)
+        result = self.session.execute(
+            delete(SemanticCacheEntry).where(SemanticCacheEntry.expires_at <= cutoff)
+        )
         self.session.commit()
         return int(result.rowcount or 0)
 

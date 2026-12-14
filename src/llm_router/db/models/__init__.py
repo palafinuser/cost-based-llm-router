@@ -6,6 +6,7 @@ from .entities import (
     ModelConfiguration,
     RequestAttempt,
     RequestLog,
+    SemanticCacheEntry,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "ModelConfiguration",
     "RequestAttempt",
     "RequestLog",
+    "SemanticCacheEntry",
 ]

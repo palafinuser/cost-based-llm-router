@@ -38,6 +38,7 @@ from llm_router.services.analytics import AnalyticsService
 from llm_router.services.budget import BudgetService
 from llm_router.services.cache import CacheService
 from llm_router.services.chat_service import ChatService
+from llm_router.services.embeddings import EmbeddingProvider, OllamaEmbeddingProvider
 from llm_router.services.routing import CostEstimator, RoutingEngine
 
 logger = logging.getLogger(__name__)
@@ -71,12 +72,26 @@ def get_provider_registry(
     return build_provider_registry(settings)
 
 
+def get_embedding_provider(
+    settings: Settings = Depends(get_settings),
+) -> EmbeddingProvider | None:
+    if not settings.semantic_cache_enabled:
+        return None
+    return OllamaEmbeddingProvider(
+        base_url=settings.ollama_base_url,
+        model_name=settings.ollama_embedding_model,
+        timeout_ms=settings.ollama_embedding_timeout_ms,
+        expected_dimensions=settings.semantic_cache_embedding_dimensions,
+    )
+
+
 @router.post("/chat", response_model=ChatResponse, responses={503: {"model": ErrorResponse}})
 def chat(
     request: ChatRequest,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     providers: ProviderRegistry = Depends(get_provider_registry),
+    embedding_provider: EmbeddingProvider | None = Depends(get_embedding_provider),
 ) -> ChatResponse | JSONResponse:
     request_id = uuid4()
     routing_engine = RoutingEngine(
@@ -88,6 +103,10 @@ def chat(
         db,
         ttl_seconds=settings.cache_ttl_seconds,
         enabled=settings.cache_enabled,
+        semantic_enabled=settings.semantic_cache_enabled,
+        semantic_ttl_seconds=settings.semantic_cache_ttl_seconds,
+        similarity_threshold=settings.semantic_cache_similarity_threshold,
+        embedding_provider=embedding_provider,
     )
     try:
         response = ChatService(providers, db, routing_engine, cache=cache_service).chat(

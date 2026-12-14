@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     balanced_latency_weight: float = Field(default=0.35, ge=0)
     cache_enabled: bool = True
     cache_ttl_seconds: int = Field(default=3600, gt=0)
+    semantic_cache_enabled: bool = False
+    semantic_cache_similarity_threshold: float = Field(default=0.95, ge=0.0, le=1.0)
+    semantic_cache_ttl_seconds: int = Field(default=3600, gt=0)
+    ollama_embedding_model: str = "nomic-embed-text"
+    ollama_embedding_timeout_ms: int = Field(default=10000, gt=0)
+    semantic_cache_embedding_dimensions: int = Field(default=768, gt=0)
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 

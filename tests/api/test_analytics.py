@@ -10,6 +10,8 @@ def test_analytics_empty_database(client):
         "failed_requests": 0,
         "rejected_requests": 0,
         "cache_hits": 0,
+        "exact_cache_hits": 0,
+        "semantic_cache_hits": 0,
         "cache_hit_rate": 0.0,
         "total_tokens_processed": 0,
         "total_recorded_cost": "0",

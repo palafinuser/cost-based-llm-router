@@ -50,11 +50,14 @@ class ChatService:
         while True:
             decision = self.router.decide(request, available_models, failed_models)
             candidate = decision.selected
+            computed_embedding: list[float] | None = None
             if not fallback_used:
                 started = time.perf_counter()
-                cached = self.cache.lookup(request, candidate.model)
+                cached, computed_embedding = self.cache.lookup_with_semantic(
+                    request, candidate.model
+                )
                 if cached is not None:
-                    _, cached_response = cached
+                    cached_response = cached.response
                     latency_ms = round((time.perf_counter() - started) * 1000)
                     avoided_cost = (
                         cached_response.estimated_cost
@@ -78,6 +81,7 @@ class ChatService:
                         avoided_cost=avoided_cost,
                         usage_source="cache",
                         cache_hit=True,
+                        cache_type=cached.cache_type,
                         fallback_used=False,
                     )
                     return ChatResponse(
@@ -102,6 +106,8 @@ class ChatService:
                         usage_source="cache",
                         latency_ms=latency_ms,
                         cache_hit=True,
+                        cache_type=cached.cache_type,  # type: ignore[arg-type]
+                        similarity_score=cached.similarity,
                         finish_reason=cached_response.finish_reason,
                     )
             try:
@@ -194,6 +200,7 @@ class ChatService:
                 result,
                 recorded_cost=recorded_cost,
                 usage_source=usage_source,
+                precomputed_embedding=computed_embedding,
             )
             self.logs.record_success(
                 request_id,

@@ -77,6 +77,46 @@ uv run pytest -p no:cacheprovider
 - `0002_registry` — model pricing/capabilities, routing metadata, `request_attempts`, and mock model seed data.
 - `0003_response_cache` — `cache_entries` table with unique `cache_key` and expiration index.
 - `0004_budgets_and_accounting` — `budget_configurations`, `budget_reservations`, and accounting columns on `request_logs`.
+- `0005_semantic_cache` — enables PostgreSQL `pgvector` extension (`CREATE EXTENSION IF NOT EXISTS vector`), adds `semantic_cache_entries` with `Vector(768)` + HNSW cosine index, and adds `request_logs.cache_type`.
+
+## Semantic Caching (pgvector + Ollama Embeddings)
+
+Semantic caching is an optional layer **behind** exact-match caching (disabled by default):
+
+1. **Exact Cache First:** `CacheService` checks `cache_entries` using the SHA-256 key. Exact hits return immediately (`cache_type="exact"`) without calling Ollama's embedding endpoint.
+2. **Embedding Generation:** If enabled (`SEMANTIC_CACHE_ENABLED=true`), `OllamaEmbeddingProvider` calls `POST /api/embed` with `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`).
+3. **Vector Similarity + Compatibility:** `SemanticCacheRepository` queries `semantic_cache_entries` using `pgvector` cosine distance (`<=>`), where `cosine_similarity = 1 - cosine_distance`. Candidate entries must satisfy `cosine_similarity >= SEMANTIC_CACHE_SIMILARITY_THRESHOLD` (default `0.95`), unexpired TTL (`SEMANTIC_CACHE_TTL_SECONDS`), and matching `model_identifier`, `model_name`, `provider`, `embedding_model`, `quality_requirement`, `required_capabilities`, `temperature`, and `max_tokens`.
+4. **Graceful Degradation:** If Ollama is offline, `nomic-embed-text` is missing, or `pgvector` is unavailable, semantic lookup logs a warning, falls back to a cache miss, and continues normal routing and provider execution.
+
+### Setup & Configuration
+
+```powershell
+# 1. Start pgvector-enabled PostgreSQL (compose.yaml uses pgvector/pgvector:pg17)
+docker compose up -d db
+uv run alembic upgrade head
+
+# 2. Pull the local embedding model in Ollama
+ollama pull nomic-embed-text
+```
+
+Environment variables in `.env`:
+
+- `SEMANTIC_CACHE_ENABLED=false` (set `true` to enable)
+- `SEMANTIC_CACHE_SIMILARITY_THRESHOLD=0.95`
+- `SEMANTIC_CACHE_TTL_SECONDS=3600`
+- `OLLAMA_EMBEDDING_MODEL=nomic-embed-text`
+- `OLLAMA_EMBEDDING_TIMEOUT_MS=10000`
+- `SEMANTIC_CACHE_EMBEDDING_DIMENSIONS=768`
+
+### Semantic Cache Benchmark & Threshold Tuning
+
+```powershell
+uv run python scripts/benchmark_semantic_cache.py --threshold 0.95
+```
+
+- Raise `SEMANTIC_CACHE_SIMILARITY_THRESHOLD` (e.g., `0.96–0.98`) if `false_positives > 0` on related-but-different prompts.
+- Lower it slightly (e.g., `0.90–0.93`) if paraphrased prompts miss too often.
+- Automated PostgreSQL `pgvector` integration tests can be run by setting `TEST_POSTGRES_URL` to a `pgvector`-enabled PostgreSQL connection string.
 
 ## Example `curl` Commands
 

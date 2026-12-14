@@ -36,6 +36,8 @@ class ChatResponse(BaseModel):
     usage_source: str = "simulated"
     latency_ms: int = Field(ge=0)
     cache_hit: bool = False
+    cache_type: Literal["exact", "semantic"] | None = None
+    similarity_score: float | None = None
     finish_reason: str = "stop"
     status: Literal["completed"] = "completed"
 
@@ -78,6 +80,8 @@ class AnalyticsOverviewResponse(BaseModel):
     failed_requests: int
     rejected_requests: int
     cache_hits: int
+    exact_cache_hits: int = 0
+    semantic_cache_hits: int = 0
     cache_hit_rate: float
     total_tokens_processed: int
     total_recorded_cost: Decimal
@@ -119,6 +123,7 @@ class RecentRequestItem(BaseModel):
     total_tokens: int | None
     latency_ms: int | None
     cache_hit: bool
+    cache_type: str | None = None
     fallback_used: bool
     error_code: str | None
     created_at: datetime
