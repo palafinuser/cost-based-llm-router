@@ -1,0 +1,40 @@
+@import "tailwindcss";
+@import "@fontsource/geist-sans/400.css";
+@import "@fontsource/geist-sans/500.css";
+@import "@fontsource/geist-sans/600.css";
+@import "@fontsource/geist-mono/400.css";
+@import "@fontsource/geist-mono/500.css";
+
+:root {
+  --bg-page: #fafafa;
+  --bg-card: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --text-primary: #171717;
+  --text-secondary: #666666;
+  --text-muted: #888888;
+  --border-color: #ebebeb;
+  --accent-blue: #0070f3;
+}
+
+.dark {
+  --bg-page: #0a0a0a;
+  --bg-card: #111111;
+  --bg-subtle: #1a1a1a;
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a1;
+  --text-muted: #737373;
+  --border-color: #262626;
+  --accent-blue: #3291ff;
+}
+
+body {
+  font-family: "Geist Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
