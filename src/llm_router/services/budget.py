@@ -116,10 +116,10 @@ class BudgetService:
         return self.repository.create_reservation(request_id, model_identifier, estimated_cost)
 
     def settle_reservation(
-        self, reservation: BudgetReservation | None, final_amount: Decimal
+        self, reservation: BudgetReservation | None, final_amount: Decimal, *, commit: bool = True
     ) -> None:
         if reservation is not None:
-            self.repository.settle_reservation(reservation, final_amount)
+            self.repository.settle_reservation(reservation, final_amount, commit=commit)
 
     def release_reservation(self, reservation: BudgetReservation | None) -> None:
         if reservation is not None:

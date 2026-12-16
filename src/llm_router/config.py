@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     request_timeout_ms: int = Field(default=5000, gt=0)
     ollama_base_url: str = "http://localhost:11434"
     ollama_timeout_ms: int = Field(default=30000, gt=0)
+    ollama_keep_alive: str = "5m"
+    ollama_max_concurrent_requests: int = Field(default=2, ge=1)
+    benchmark_max_tokens: int = Field(default=64, gt=0)
     mock_latency_ms: int = Field(default=0, ge=0)
     default_output_tokens: int = Field(default=32, gt=0)
     balanced_cost_weight: float = Field(default=0.65, ge=0)

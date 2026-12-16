@@ -27,11 +27,18 @@ def _cached_registry(
     mock_latency_ms: int,
     ollama_base_url: str,
     ollama_timeout_ms: int,
+    ollama_keep_alive: str,
+    ollama_max_concurrent_requests: int,
 ) -> ProviderRegistry:
     return ProviderRegistry(
         [
             MockProvider(latency_ms=mock_latency_ms),
-            OllamaProvider(base_url=ollama_base_url, timeout_ms=ollama_timeout_ms),
+            OllamaProvider(
+                base_url=ollama_base_url,
+                timeout_ms=ollama_timeout_ms,
+                keep_alive=ollama_keep_alive,
+                max_concurrent_requests=ollama_max_concurrent_requests,
+            ),
         ]
     )
 
@@ -41,4 +48,6 @@ def build_provider_registry(settings: Settings) -> ProviderRegistry:
         settings.mock_latency_ms,
         settings.ollama_base_url,
         settings.ollama_timeout_ms,
+        settings.ollama_keep_alive,
+        settings.ollama_max_concurrent_requests,
     )

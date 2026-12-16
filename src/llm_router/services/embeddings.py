@@ -23,25 +23,32 @@ class OllamaEmbeddingProvider:
         model_name: str = "nomic-embed-text",
         timeout_ms: int = 10000,
         expected_dimensions: int | None = 768,
+        keep_alive: str = "5m",
         client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
         self.timeout_seconds = timeout_ms / 1000.0
         self.expected_dimensions = expected_dimensions
+        self.keep_alive = keep_alive
         self._client = client
+        self._pooled_client: httpx.Client | None = None
 
     def _post_embed(self, payload: dict[str, Any]) -> httpx.Response:
         if self._client is not None:
             return self._client.request("POST", f"{self.base_url}/api/embed", json=payload)
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            return client.request("POST", f"{self.base_url}/api/embed", json=payload)
+        if self._pooled_client is None:
+            self._pooled_client = httpx.Client(
+                timeout=self.timeout_seconds,
+                limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+            )
+        return self._pooled_client.request("POST", f"{self.base_url}/api/embed", json=payload)
 
     def embed(self, text: str) -> list[float]:
         if not text or not text.strip():
             raise EmbeddingError("Cannot generate embedding for empty text.")
 
-        payload = {"model": self.model_name, "input": text.strip()}
+        payload = {"model": self.model_name, "input": text.strip(), "keep_alive": self.keep_alive}
         try:
             response = self._post_embed(payload)
         except httpx.TimeoutException as exc:

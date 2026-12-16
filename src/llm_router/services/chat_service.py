@@ -44,6 +44,7 @@ class ChatService:
         budget: BudgetService | None = None,
         classifier: TaskClassifier | None = None,
         ema_alpha: float = 0.25,
+        model_cache_ttl_seconds: int = 0,
     ) -> None:
         self.providers = providers
         self.models = ModelRegistryRepository(session)
@@ -55,6 +56,7 @@ class ChatService:
         self.budget = budget or BudgetService(session)
         self.classifier = classifier if classifier is not None else RuleBasedTaskClassifier()
         self.ema_alpha = ema_alpha
+        self.model_cache_ttl_seconds = model_cache_ttl_seconds
 
     def chat(self, request: ChatRequest, request_id: UUID) -> ChatResponse:
         classification = safe_classify(self.classifier, request.prompt)
@@ -67,7 +69,7 @@ class ChatService:
             confidence=classification.confidence,
             fallback_used=classification.fallback_used,
         )
-        available_models = self.models.list_all()
+        available_models = self.models.list_all(ttl_seconds=self.model_cache_ttl_seconds)
         perf_stats = (
             self.perf_stats.get_for_task(classification.task)
             if request.policy == "adaptive"
@@ -261,7 +263,7 @@ class ChatService:
                 result.output_tokens,
                 candidate.estimated_cost,
             )
-            self.budget.settle_reservation(reservation, recorded_cost)
+            self.budget.settle_reservation(reservation, recorded_cost, commit=False)
             max_ref_cost = max(
                 (self.router.estimator.estimate(m, request.prompt) for m in available_models),
                 default=Decimal("1"),
@@ -285,6 +287,7 @@ class ChatService:
                 recorded_cost=recorded_cost,
                 reward=reward,
                 ema_alpha=self.ema_alpha,
+                commit=False,
             )
             self.attempts.record(
                 request_id,
@@ -292,6 +295,7 @@ class ChatService:
                 provider.name,
                 "completed",
                 latency_ms,
+                commit=False,
             )
             self.cache.store(
                 request,

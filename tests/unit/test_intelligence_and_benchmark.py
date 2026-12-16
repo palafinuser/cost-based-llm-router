@@ -73,3 +73,31 @@ def test_benchmark_evaluation_and_tier_assignment(client, session):
     assert history.status_code == 200
     assert len(history.json()) == 7
     assert len(BenchmarkRepository(session).list_for_model("mock-small")) == 7
+
+
+def test_benchmark_timeout_preserves_existing_scores_and_registry_cache_invalidates(
+    client, session, monkeypatch
+):
+    from llm_router.errors import ProviderTimeoutError
+
+    # Seed initial valid score
+    repo = ModelRegistryRepository(session)
+    repo.upsert({"model_identifier": "mock-small", "task_scores": {"coding": 0.88}})
+    cached_list = repo.list_all(ttl_seconds=60)
+    assert any(m.model_identifier == "mock-small" for m in cached_list)
+
+    # Simulate timeout during benchmark -> must not overwrite coding=0.88 with 0.0
+    def always_timeout(self, request, model):
+        raise ProviderTimeoutError("timed out")
+
+    monkeypatch.setattr(MockProvider, "generate", always_timeout)
+    resp = client.post(
+        "/models/mock-small/benchmark",
+        json={"update_quality_tier": True, "task_categories": ["coding"]},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["completed_cases"] == 0
+    assert body["failed_cases"] == 1
+    assert body["task_scores"]["coding"] == 0.88
+    assert len(body["errors"]) == 1

@@ -1,5 +1,6 @@
 import math
 import threading
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -22,8 +23,23 @@ from .models.entities import (
 
 
 class ModelRegistryRepository:
+    _cache_lock = threading.Lock()
+    _models_cache: dict[int, tuple[float, list[ModelConfiguration]]] = {}
+
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def _bind_key(self) -> int:
+        bind = self.session.get_bind()
+        return id(bind)
+
+    @classmethod
+    def invalidate_cache(cls, bind_key: int | None = None) -> None:
+        with cls._cache_lock:
+            if bind_key is None:
+                cls._models_cache.clear()
+            else:
+                cls._models_cache.pop(bind_key, None)
 
     def list_enabled(self) -> list[ModelConfiguration]:
         return list(
@@ -34,7 +50,22 @@ class ModelRegistryRepository:
             )
         )
 
-    def list_all(self) -> list[ModelConfiguration]:
+    def list_all(self, *, ttl_seconds: int = 0) -> list[ModelConfiguration]:
+        if ttl_seconds > 0:
+            key = self._bind_key()
+            now = time.monotonic()
+            with self._cache_lock:
+                cached = self._models_cache.get(key)
+                if cached is not None and (now - cached[0]) < ttl_seconds:
+                    return list(cached[1])
+            rows = list(
+                self.session.scalars(
+                    select(ModelConfiguration).order_by(ModelConfiguration.model_identifier)
+                )
+            )
+            with self._cache_lock:
+                self._models_cache[key] = (now, rows)
+            return list(rows)
         return list(
             self.session.scalars(
                 select(ModelConfiguration).order_by(ModelConfiguration.model_identifier)
@@ -59,6 +90,7 @@ class ModelRegistryRepository:
                 setattr(record, key, value)
         self.session.commit()
         self.session.refresh(record)
+        self.invalidate_cache(self._bind_key())
         return record
 
 
@@ -194,6 +226,8 @@ class RequestAttemptRepository:
         status: str,
         latency_ms: int,
         error_code: str | None = None,
+        *,
+        commit: bool = True,
     ) -> RequestAttempt:
         attempt = RequestAttempt(
             request_id=request_id,
@@ -204,8 +238,11 @@ class RequestAttemptRepository:
             error_code=error_code,
         )
         self.session.add(attempt)
-        self.session.commit()
-        self.session.refresh(attempt)
+        if commit:
+            self.session.commit()
+            self.session.refresh(attempt)
+        else:
+            self.session.flush()
         return attempt
 
     def list_for_request(self, request_id: UUID | str) -> list[RequestAttempt]:
@@ -525,6 +562,7 @@ class PerformanceStatsRepository:
         recorded_cost: Decimal,
         reward: float,
         ema_alpha: float = 0.25,
+        commit: bool = True,
     ) -> ModelPerformanceStat:
         is_postgres = (
             self.session.bind is not None and self.session.bind.dialect.name == "postgresql"
@@ -539,6 +577,7 @@ class PerformanceStatsRepository:
                 reward=reward,
                 ema_alpha=ema_alpha,
                 lock_row=True,
+                commit=commit,
             )
         with self._sqlite_lock:
             return self._record_execution_tx(
@@ -550,6 +589,7 @@ class PerformanceStatsRepository:
                 reward=reward,
                 ema_alpha=ema_alpha,
                 lock_row=False,
+                commit=commit,
             )
 
     def _record_execution_tx(
@@ -563,6 +603,7 @@ class PerformanceStatsRepository:
         reward: float,
         ema_alpha: float,
         lock_row: bool,
+        commit: bool = True,
     ) -> ModelPerformanceStat:
         stmt = select(ModelPerformanceStat).where(
             ModelPerformanceStat.model_identifier == model_identifier,
@@ -600,8 +641,11 @@ class PerformanceStatsRepository:
             stat.avg_cost = (Decimal("1") - alpha_dec) * prev_cost + alpha_dec * recorded_cost
             stat.avg_reward = (1.0 - ema_alpha) * stat.avg_reward + ema_alpha * reward
 
-        self.session.commit()
-        self.session.refresh(stat)
+        if commit:
+            self.session.commit()
+            self.session.refresh(stat)
+        else:
+            self.session.flush()
         return stat
 
     def record_feedback_aggregate(
@@ -773,12 +817,15 @@ class BudgetRepository:
         return reservation
 
     def settle_reservation(
-        self, reservation: BudgetReservation, final_amount: Decimal
+        self, reservation: BudgetReservation, final_amount: Decimal, *, commit: bool = True
     ) -> BudgetReservation:
         reservation.status = "settled"
         reservation.final_amount = final_amount
-        self.session.commit()
-        self.session.refresh(reservation)
+        if commit:
+            self.session.commit()
+            self.session.refresh(reservation)
+        else:
+            self.session.flush()
         return reservation
 
     def release_reservation(self, reservation: BudgetReservation) -> BudgetReservation:

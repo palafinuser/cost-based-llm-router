@@ -7,7 +7,11 @@ from llm_router.config import get_settings
 
 
 def create_database_engine(database_url: str | None = None):
-    return create_engine(database_url or get_settings().database_url, pool_pre_ping=True)
+    url = database_url or get_settings().database_url
+    kwargs: dict[str, object] = {"pool_pre_ping": True}
+    if not url.startswith("sqlite"):
+        kwargs.update({"pool_size": 5, "max_overflow": 10})
+    return create_engine(url, **kwargs)
 
 
 engine = create_database_engine()

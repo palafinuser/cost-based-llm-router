@@ -72,3 +72,5 @@ class FeedbackCreateRequest(BaseModel):
 class ModelBenchmarkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     update_quality_tier: bool = False
+    max_tokens: int = Field(default=64, gt=0, le=512)
+    task_categories: list[str] | None = None

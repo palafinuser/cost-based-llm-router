@@ -1,3 +1,4 @@
+import threading
 from typing import Any
 
 import httpx
@@ -30,23 +31,36 @@ class OllamaProvider(LLMProvider):
         self,
         base_url: str = "http://localhost:11434",
         timeout_ms: int = 30000,
+        keep_alive: str = "5m",
+        max_concurrent_requests: int = 2,
         client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_ms / 1000.0
+        self.keep_alive = keep_alive
+        self._semaphore = threading.BoundedSemaphore(max(1, max_concurrent_requests))
         self._client = client
+        self._pooled_client: httpx.Client | None = None
+
+    def _get_client(self) -> httpx.Client:
+        if self._client is not None:
+            return self._client
+        if self._pooled_client is None:
+            self._pooled_client = httpx.Client(
+                timeout=self.timeout_seconds,
+                limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+            )
+        return self._pooled_client
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        if self._client is not None:
-            return self._client.request(method, f"{self.base_url}{path}", **kwargs)
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            return client.request(method, f"{self.base_url}{path}", **kwargs)
+        return self._get_client().request(method, f"{self.base_url}{path}", **kwargs)
 
     def generate(self, request: ChatRequest, model: str) -> ProviderResult:
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": request.prompt}],
             "stream": False,
+            "keep_alive": self.keep_alive,
         }
         options: dict[str, Any] = {}
         if request.temperature is not None:
@@ -57,7 +71,8 @@ class OllamaProvider(LLMProvider):
             payload["options"] = options
 
         try:
-            response = self._request("POST", "/api/chat", json=payload)
+            with self._semaphore:
+                response = self._request("POST", "/api/chat", json=payload)
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("Ollama request timed out.") from exc
         except (httpx.ConnectError, httpx.NetworkError, httpx.TransportError) as exc:
@@ -65,9 +80,13 @@ class OllamaProvider(LLMProvider):
 
         if response.status_code == 429:
             raise ProviderRateLimitError("Ollama rate limit reached.")
+        if response.status_code == 404:
+            raise ProviderError(
+                f"Ollama model '{model}' is not loaded or not found. Run 'ollama pull {model}'."
+            )
         if response.status_code >= 500:
             raise ProviderUnavailableError("Ollama server returned a server error.")
-        if response.status_code in (400, 404, 422):
+        if response.status_code in (400, 422):
             raise ProviderError(f"Ollama rejected the request (status {response.status_code}).")
         if response.status_code >= 400:
             raise ProviderError(

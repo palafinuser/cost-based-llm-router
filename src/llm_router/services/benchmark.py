@@ -6,7 +6,12 @@ from sqlalchemy.orm import Session
 
 from llm_router.db.models.entities import ModelConfiguration
 from llm_router.db.repositories import BenchmarkRepository, ModelRegistryRepository
-from llm_router.errors import ProviderError
+from llm_router.errors import (
+    InvalidProviderResponseError,
+    ProviderError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
 from llm_router.providers.registry import ProviderRegistry
 from llm_router.schemas.requests import ChatRequest
 
@@ -17,6 +22,15 @@ class BenchmarkPrompt:
     prompt: str
     expected_keywords: tuple[str, ...]
     min_tokens: int = 4
+
+
+@dataclass(frozen=True)
+class BenchmarkSummary:
+    model: ModelConfiguration
+    task_scores: dict[str, float]
+    completed_cases: int
+    failed_cases: int
+    errors: list[str]
 
 
 DEFAULT_BENCHMARK_SUITE: tuple[BenchmarkPrompt, ...] = (
@@ -91,39 +105,60 @@ class BenchmarkService:
         model_identifier: str,
         *,
         update_quality_tier: bool = False,
-    ) -> tuple[ModelConfiguration, dict[str, float]]:
+        max_tokens: int = 64,
+        task_categories: list[str] | None = None,
+    ) -> BenchmarkSummary:
         model = self.models.get(model_identifier)
         if model is None:
             raise ValueError(f"Model '{model_identifier}' not found.")
 
         provider = self.providers.get(model.provider_name)
         now = datetime.now(UTC)
+        selected_suite = (
+            [item for item in self.suite if item.task_category in set(task_categories)]
+            if task_categories
+            else list(self.suite)
+        )
+
         scores_by_task: dict[str, list[float]] = {}
         latencies_by_task: dict[str, list[float]] = {}
+        errors: list[str] = []
+        completed_cases = 0
+        failed_cases = 0
 
-        for item in self.suite:
+        for item in selected_suite:
             req = ChatRequest(
                 prompt=item.prompt,
                 model=model.model_identifier,
                 temperature=0.0,
-                max_tokens=128,
+                max_tokens=max_tokens,
             )
             started = time.perf_counter()
             try:
                 result = provider.generate(req, model.model_name)
                 latency_ms = (time.perf_counter() - started) * 1000.0
                 score = self._score_response(result.content, result.output_tokens, item, model)
-            except ProviderError:
-                latency_ms = (time.perf_counter() - started) * 1000.0
-                score = 0.0
-            scores_by_task.setdefault(item.task_category, []).append(score)
-            latencies_by_task.setdefault(item.task_category, []).append(latency_ms)
+                scores_by_task.setdefault(item.task_category, []).append(score)
+                latencies_by_task.setdefault(item.task_category, []).append(latency_ms)
+                completed_cases += 1
+            except ProviderTimeoutError as exc:
+                failed_cases += 1
+                errors.append(f"{item.task_category}: timeout ({exc.public_message})")
+            except ProviderUnavailableError as exc:
+                failed_cases += 1
+                errors.append(f"{item.task_category}: unavailable ({exc.public_message})")
+            except InvalidProviderResponseError as exc:
+                failed_cases += 1
+                errors.append(f"{item.task_category}: invalid_response ({exc.public_message})")
+            except ProviderError as exc:
+                failed_cases += 1
+                errors.append(f"{item.task_category}: provider_error ({exc.code})")
 
-        aggregated_scores: dict[str, float] = {}
+        merged_scores: dict[str, float] = dict(model.task_scores or {})
         for task, vals in scores_by_task.items():
             avg_score = round(sum(vals) / len(vals), 4)
             avg_lat = round(sum(latencies_by_task[task]) / len(latencies_by_task[task]), 2)
-            aggregated_scores[task] = avg_score
+            merged_scores[task] = avg_score
             self.benchmarks.record(
                 model_identifier=model.model_identifier,
                 task_category=task,
@@ -133,18 +168,34 @@ class BenchmarkService:
                 evaluated_at=now,
             )
 
+        # Preserve historical profile if all benchmark cases failed (do not overwrite with 0.0).
+        if completed_cases == 0:
+            return BenchmarkSummary(
+                model=model,
+                task_scores=merged_scores,
+                completed_cases=0,
+                failed_cases=failed_cases,
+                errors=errors,
+            )
+
         updates: dict[str, object] = {
             "model_identifier": model.model_identifier,
-            "task_scores": aggregated_scores,
+            "task_scores": merged_scores,
             "profile_source": "benchmark",
             "last_evaluated_at": now,
         }
-        if update_quality_tier and aggregated_scores:
-            overall = sum(aggregated_scores.values()) / len(aggregated_scores)
+        if update_quality_tier and failed_cases == 0 and merged_scores:
+            overall = sum(merged_scores.values()) / len(merged_scores)
             updates["quality_tier"] = assign_quality_tier(overall)
 
         updated_model = self.models.upsert(updates)
-        return updated_model, aggregated_scores
+        return BenchmarkSummary(
+            model=updated_model,
+            task_scores=merged_scores,
+            completed_cases=completed_cases,
+            failed_cases=failed_cases,
+            errors=errors,
+        )
 
     @staticmethod
     def _score_response(
@@ -156,8 +207,6 @@ class BenchmarkService:
         text = content.strip().lower()
         if not text:
             return 0.0
-        # For deterministic MockProvider outputs ("This is a simulated response to: ..."),
-        # combine keyword coverage with capability/context signals rather than trusting model name.
         if text.startswith("this is a simulated response to:"):
             base = 0.72 if "tools" in (model.capabilities or []) else 0.62
             bonus = min(0.25, len(model.capabilities or []) * 0.08)

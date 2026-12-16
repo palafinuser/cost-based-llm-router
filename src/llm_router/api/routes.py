@@ -1,4 +1,5 @@
 import logging
+from functools import lru_cache
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, status
@@ -86,17 +87,69 @@ def get_provider_registry(
     return build_provider_registry(settings)
 
 
+@lru_cache(maxsize=4)
+def _cached_embedding_provider(
+    base_url: str,
+    model_name: str,
+    timeout_ms: int,
+    expected_dimensions: int,
+    keep_alive: str,
+) -> OllamaEmbeddingProvider:
+    return OllamaEmbeddingProvider(
+        base_url=base_url,
+        model_name=model_name,
+        timeout_ms=timeout_ms,
+        expected_dimensions=expected_dimensions,
+        keep_alive=keep_alive,
+    )
+
+
 def get_embedding_provider(
     settings: Settings = Depends(get_settings),
 ) -> EmbeddingProvider | None:
     if not settings.semantic_cache_enabled:
         return None
-    return OllamaEmbeddingProvider(
-        base_url=settings.ollama_base_url,
-        model_name=settings.ollama_embedding_model,
-        timeout_ms=settings.ollama_embedding_timeout_ms,
-        expected_dimensions=settings.semantic_cache_embedding_dimensions,
+    return _cached_embedding_provider(
+        settings.ollama_base_url,
+        settings.ollama_embedding_model,
+        settings.ollama_embedding_timeout_ms,
+        settings.semantic_cache_embedding_dimensions,
+        settings.ollama_keep_alive,
     )
+
+
+@lru_cache
+def _cached_routing_engine(
+    default_output_tokens: int,
+    balanced_cost_weight: float,
+    balanced_latency_weight: float,
+    exploration_weight: float,
+    quality_weight: float,
+    cost_weight: float,
+    latency_weight: float,
+    reliability_weight: float,
+    min_samples: int,
+    feedback_weight: float,
+) -> RoutingEngine:
+    return RoutingEngine(
+        CostEstimator(default_output_tokens),
+        balanced_cost_weight,
+        balanced_latency_weight,
+        adaptive_config=AdaptiveConfig(
+            exploration_weight=exploration_weight,
+            quality_weight=quality_weight,
+            cost_weight=cost_weight,
+            latency_weight=latency_weight,
+            reliability_weight=reliability_weight,
+            min_samples=min_samples,
+            feedback_weight=feedback_weight,
+        ),
+    )
+
+
+@lru_cache
+def _cached_classifier() -> RuleBasedTaskClassifier:
+    return RuleBasedTaskClassifier()
 
 
 @router.post("/chat", response_model=ChatResponse, responses={503: {"model": ErrorResponse}})
@@ -108,20 +161,17 @@ def chat(
     embedding_provider: EmbeddingProvider | None = Depends(get_embedding_provider),
 ) -> ChatResponse | JSONResponse:
     request_id = uuid4()
-    adaptive_config = AdaptiveConfig(
-        exploration_weight=settings.adaptive_ucb_exploration_weight,
-        quality_weight=settings.adaptive_quality_weight,
-        cost_weight=settings.adaptive_cost_weight,
-        latency_weight=settings.adaptive_latency_weight,
-        reliability_weight=settings.adaptive_reliability_weight,
-        min_samples=settings.adaptive_min_samples,
-        feedback_weight=settings.adaptive_feedback_weight,
-    )
-    routing_engine = RoutingEngine(
-        CostEstimator(settings.default_output_tokens),
+    routing_engine = _cached_routing_engine(
+        settings.default_output_tokens,
         settings.balanced_cost_weight,
         settings.balanced_latency_weight,
-        adaptive_config=adaptive_config,
+        settings.adaptive_ucb_exploration_weight,
+        settings.adaptive_quality_weight,
+        settings.adaptive_cost_weight,
+        settings.adaptive_latency_weight,
+        settings.adaptive_reliability_weight,
+        settings.adaptive_min_samples,
+        settings.adaptive_feedback_weight,
     )
     cache_service = CacheService(
         db,
@@ -132,7 +182,7 @@ def chat(
         similarity_threshold=settings.semantic_cache_similarity_threshold,
         embedding_provider=embedding_provider,
     )
-    classifier = RuleBasedTaskClassifier() if settings.task_classification_enabled else None
+    classifier = _cached_classifier() if settings.task_classification_enabled else None
     try:
         response = ChatService(
             providers,
@@ -141,6 +191,7 @@ def chat(
             cache=cache_service,
             classifier=classifier,
             ema_alpha=settings.adaptive_ema_alpha,
+            model_cache_ttl_seconds=settings.model_cache_ttl_seconds,
         ).chat(request, request_id)
     except ProviderError as error:
         logger.warning("chat_failed request_id=%s error=%s", request_id, error.code)
@@ -229,12 +280,15 @@ def benchmark_model(
     model_identifier: str,
     request: ModelBenchmarkRequest | None = None,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
     providers: ProviderRegistry = Depends(get_provider_registry),
 ) -> ModelBenchmarkResponse | JSONResponse:
     try:
-        updated, scores = BenchmarkService(db, providers).evaluate_model(
+        summary = BenchmarkService(db, providers).evaluate_model(
             model_identifier,
             update_quality_tier=bool(request.update_quality_tier) if request else False,
+            max_tokens=request.max_tokens if request else settings.benchmark_max_tokens,
+            task_categories=request.task_categories if request else None,
         )
     except ValueError:
         error = ErrorResponse(
@@ -248,11 +302,14 @@ def benchmark_model(
             content=error.model_dump(mode="json"),
         )
     return ModelBenchmarkResponse(
-        model_identifier=updated.model_identifier,
-        quality_tier=updated.quality_tier,
-        profile_source=updated.profile_source,
-        task_scores=scores,
-        last_evaluated_at=updated.last_evaluated_at,
+        model_identifier=summary.model.model_identifier,
+        quality_tier=summary.model.quality_tier,
+        profile_source=summary.model.profile_source,
+        task_scores=summary.task_scores,
+        last_evaluated_at=summary.model.last_evaluated_at,
+        completed_cases=summary.completed_cases,
+        failed_cases=summary.failed_cases,
+        errors=summary.errors,
     )
 
 

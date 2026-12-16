@@ -203,6 +203,9 @@ class ModelBenchmarkResponse(BaseModel):
     profile_source: str
     task_scores: dict[str, float]
     last_evaluated_at: datetime | None = None
+    completed_cases: int = 0
+    failed_cases: int = 0
+    errors: list[str] = Field(default_factory=list)
 
 
 class PerformanceStatItem(BaseModel):
