@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from llm_router.db.repositories import (
     ModelRegistryRepository,
+    PerformanceStatsRepository,
     RequestAttemptRepository,
     RequestLogRepository,
 )
@@ -18,12 +19,19 @@ from llm_router.errors import (
 )
 from llm_router.providers.registry import ProviderRegistry
 from llm_router.schemas.requests import ChatRequest
-from llm_router.schemas.responses import ChatResponse, RoutingInfo, Usage
+from llm_router.schemas.responses import (
+    AdaptiveScoreInfo,
+    ChatResponse,
+    RoutingInfo,
+    TaskIntelligenceInfo,
+    Usage,
+)
 
 from .accounting import calculate_recorded_cost
 from .budget import BudgetService
 from .cache import CacheService
-from .routing import RoutingEngine
+from .classifier import RuleBasedTaskClassifier, TaskClassifier, safe_classify
+from .routing import RoutingEngine, compute_execution_reward
 
 
 class ChatService:
@@ -34,22 +42,59 @@ class ChatService:
         router: RoutingEngine,
         cache: CacheService | None = None,
         budget: BudgetService | None = None,
+        classifier: TaskClassifier | None = None,
+        ema_alpha: float = 0.25,
     ) -> None:
         self.providers = providers
         self.models = ModelRegistryRepository(session)
         self.logs = RequestLogRepository(session)
         self.attempts = RequestAttemptRepository(session)
+        self.perf_stats = PerformanceStatsRepository(session)
         self.router = router
         self.cache = cache or CacheService(session)
         self.budget = budget or BudgetService(session)
+        self.classifier = classifier if classifier is not None else RuleBasedTaskClassifier()
+        self.ema_alpha = ema_alpha
 
     def chat(self, request: ChatRequest, request_id: UUID) -> ChatResponse:
+        classification = safe_classify(self.classifier, request.prompt)
+        task_info = TaskIntelligenceInfo(
+            task=classification.task,
+            complexity=classification.complexity,
+            reasoning_required=classification.reasoning_required,
+            capabilities_required=classification.capabilities_required,
+            minimum_quality=classification.minimum_quality,
+            confidence=classification.confidence,
+            fallback_used=classification.fallback_used,
+        )
         available_models = self.models.list_all()
+        perf_stats = (
+            self.perf_stats.get_for_task(classification.task)
+            if request.policy == "adaptive"
+            else {}
+        )
         failed_models: set[str] = set()
         fallback_used = False
         while True:
-            decision = self.router.decide(request, available_models, failed_models)
+            decision = self.router.decide(
+                request,
+                available_models,
+                failed_models,
+                task_category=classification.task,
+                performance_stats=perf_stats,
+            )
             candidate = decision.selected
+            adaptive_scores_info = [
+                AdaptiveScoreInfo(
+                    model_identifier=s.model_identifier,
+                    base_score=s.base_score,
+                    exploration_bonus=s.exploration_bonus,
+                    ucb_score=s.ucb_score,
+                    task_quality=s.task_quality,
+                    sample_count=s.sample_count,
+                )
+                for s in decision.adaptive_scores
+            ]
             computed_embedding: list[float] | None = None
             if not fallback_used:
                 started = time.perf_counter()
@@ -83,6 +128,9 @@ class ChatService:
                         cache_hit=True,
                         cache_type=cached.cache_type,
                         fallback_used=False,
+                        task_category=classification.task,
+                        task_complexity=classification.complexity,
+                        exploration_used=decision.exploration_used,
                     )
                     return ChatResponse(
                         request_id=request_id,
@@ -97,6 +145,9 @@ class ChatService:
                             expected_latency_ms=candidate.model.expected_latency_ms,
                             candidates=decision.candidates,
                             excluded=decision.excluded,
+                            task_classification=task_info,
+                            exploration_used=decision.exploration_used,
+                            adaptive_scores=adaptive_scores_info,
                         ),
                         usage=Usage(input_tokens=0, output_tokens=0, total_tokens=0),
                         estimated_cost=candidate.estimated_cost,
@@ -129,6 +180,9 @@ class ChatService:
                     status="rejected",
                     estimated_cost=candidate.estimated_cost,
                     fallback_used=fallback_used,
+                    task_category=classification.task,
+                    task_complexity=classification.complexity,
+                    exploration_used=decision.exploration_used,
                 )
                 raise
             provider = self.providers.get(candidate.model.provider_name)
@@ -138,6 +192,15 @@ class ChatService:
             except ProviderError as error:
                 self.budget.release_reservation(reservation)
                 latency_ms = round((time.perf_counter() - started) * 1000)
+                self.perf_stats.record_execution(
+                    model_identifier=candidate.model.model_identifier,
+                    task_category=classification.task,
+                    success=False,
+                    latency_ms=latency_ms,
+                    recorded_cost=Decimal("0"),
+                    reward=0.0,
+                    ema_alpha=self.ema_alpha,
+                )
                 self.attempts.record(
                     request_id,
                     candidate.model.model_identifier,
@@ -149,7 +212,13 @@ class ChatService:
                 if self._is_retryable(error):
                     failed_models.add(candidate.model.model_identifier)
                     try:
-                        self.router.decide(request, available_models, failed_models)
+                        self.router.decide(
+                            request,
+                            available_models,
+                            failed_models,
+                            task_category=classification.task,
+                            performance_stats=perf_stats,
+                        )
                     except ProviderError:
                         self.logs.record_failure(
                             request_id,
@@ -162,6 +231,9 @@ class ChatService:
                             candidate.model.id,
                             estimated_cost=candidate.estimated_cost,
                             fallback_used=fallback_used,
+                            task_category=classification.task,
+                            task_complexity=classification.complexity,
+                            exploration_used=decision.exploration_used,
                         )
                         raise error from None
                     fallback_used = True
@@ -177,6 +249,9 @@ class ChatService:
                     candidate.model.id,
                     estimated_cost=candidate.estimated_cost,
                     fallback_used=fallback_used,
+                    task_category=classification.task,
+                    task_complexity=classification.complexity,
+                    exploration_used=decision.exploration_used,
                 )
                 raise
             latency_ms = round((time.perf_counter() - started) * 1000)
@@ -187,6 +262,30 @@ class ChatService:
                 candidate.estimated_cost,
             )
             self.budget.settle_reservation(reservation, recorded_cost)
+            max_ref_cost = max(
+                (self.router.estimator.estimate(m, request.prompt) for m in available_models),
+                default=Decimal("1"),
+            )
+            max_ref_latency = max((m.expected_latency_ms for m in available_models), default=1000)
+            reward = compute_execution_reward(
+                model=candidate.model,
+                task_category=classification.task,
+                success=True,
+                latency_ms=latency_ms,
+                recorded_cost=recorded_cost,
+                max_ref_cost=max_ref_cost,
+                max_ref_latency_ms=max_ref_latency,
+                config=self.router.adaptive_config,
+            )
+            self.perf_stats.record_execution(
+                model_identifier=candidate.model.model_identifier,
+                task_category=classification.task,
+                success=True,
+                latency_ms=latency_ms,
+                recorded_cost=recorded_cost,
+                reward=reward,
+                ema_alpha=self.ema_alpha,
+            )
             self.attempts.record(
                 request_id,
                 candidate.model.model_identifier,
@@ -218,6 +317,9 @@ class ChatService:
                 usage_source=usage_source,
                 cache_hit=False,
                 fallback_used=fallback_used,
+                task_category=classification.task,
+                task_complexity=classification.complexity,
+                exploration_used=decision.exploration_used,
             )
             return ChatResponse(
                 request_id=request_id,
@@ -232,6 +334,9 @@ class ChatService:
                     expected_latency_ms=candidate.model.expected_latency_ms,
                     candidates=decision.candidates,
                     excluded=decision.excluded,
+                    task_classification=task_info,
+                    exploration_used=decision.exploration_used,
+                    adaptive_scores=adaptive_scores_info,
                 ),
                 usage=Usage(
                     input_tokens=result.input_tokens,

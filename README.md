@@ -78,6 +78,19 @@ uv run pytest -p no:cacheprovider
 - `0003_response_cache` — `cache_entries` table with unique `cache_key` and expiration index.
 - `0004_budgets_and_accounting` — `budget_configurations`, `budget_reservations`, and accounting columns on `request_logs`.
 - `0005_semantic_cache` — enables PostgreSQL `pgvector` extension (`CREATE EXTENSION IF NOT EXISTS vector`), adds `semantic_cache_entries` with `Vector(768)` + HNSW cosine index, and adds `request_logs.cache_type`.
+- `0006_intelligence_adaptive` — adds `task_scores`, `profile_source`, and `last_evaluated_at` to `model_configurations`; adds `task_category`, `task_complexity`, and `exploration_used` to `request_logs`; creates `benchmark_results`, `model_performance_stats`, and `request_feedback`.
+
+## Model Intelligence & Adaptive Routing
+
+- **Task Classification (`RuleBasedTaskClassifier`):** Classifies incoming prompts into `general`, `coding`, `reasoning`, `mathematics`, `summarization`, `creative`, or `extraction` with complexity (`low`/`medium`/`high`) in `< 1 ms` without modifying the original prompt or calling an LLM.
+- **Benchmark Profiling (`POST /models/{id}/benchmark`):** Evaluates a registered model on a deterministic 7-category task suite, stores normalized `task_scores` (`0.0–1.0`), records `benchmark_results`, and optionally updates `quality_tier`.
+- **Adaptive Policy (`policy: "adaptive"`):** Applies all hard constraints first, then uses an Upper Confidence Bound (UCB) bandit over observed EMA performance (`model_performance_stats`), task-specific `task_scores`, normalized cost/latency, and bounded user feedback (`POST /feedback`).
+- **Explainability & Analytics:** `POST /chat` returns `routing.task_classification`, `routing.exploration_used`, and `routing.adaptive_scores`. `GET /analytics/performance` exposes per-model, per-task statistics.
+
+```powershell
+# Measure routing overhead
+uv run python scripts/benchmark_adaptive_overhead.py
+```
 
 ## Semantic Caching (pgvector + Ollama Embeddings)
 

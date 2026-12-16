@@ -110,3 +110,17 @@ class RouterAPIClient:
 
     def cleanup_cache(self) -> dict[str, Any]:
         return self.post("/cache/cleanup")
+
+    def analytics_performance(self) -> list[dict[str, Any]]:
+        return self.get("/analytics/performance")
+
+    def benchmark_model(
+        self, model_identifier: str, update_quality_tier: bool = False
+    ) -> dict[str, Any]:
+        return self.post(
+            f"/models/{model_identifier}/benchmark",
+            json_body={"update_quality_tier": update_quality_tier},
+        )
+
+    def submit_feedback(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.post("/feedback", json_body=payload)

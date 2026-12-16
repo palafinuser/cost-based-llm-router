@@ -14,6 +14,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -37,6 +38,11 @@ class ModelConfiguration(Base):
     expected_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_context_tokens: Mapped[int] = mapped_column(Integer, default=10000, nullable=False)
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    task_scores: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
+    profile_source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
+    last_evaluated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -66,6 +72,9 @@ class RequestLog(Base):
     expected_latency_ms: Mapped[int | None] = mapped_column(Integer)
     routing_policy: Mapped[str | None] = mapped_column(String(32))
     routing_reason: Mapped[str | None] = mapped_column(Text)
+    task_category: Mapped[str | None] = mapped_column(String(32), index=True)
+    task_complexity: Mapped[str | None] = mapped_column(String(16))
+    exploration_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     model_configuration_id: Mapped[int | None] = mapped_column(
@@ -104,6 +113,65 @@ class CacheEntry(Base):
     hit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_accessed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class BenchmarkResult(Base):
+    __tablename__ = "benchmark_results"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_identifier: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("model_configurations.model_identifier", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    task_category: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    sample_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    avg_latency_ms: Mapped[float] = mapped_column(Float, nullable=False)
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class ModelPerformanceStat(Base):
+    __tablename__ = "model_performance_stats"
+    __table_args__ = (
+        UniqueConstraint("model_identifier", "task_category", name="uq_perf_model_task"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_identifier: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("model_configurations.model_identifier", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    task_category: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    total_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    successful_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    avg_latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    avg_cost: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=0, nullable=False)
+    avg_reward: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    feedback_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    avg_feedback_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    last_updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class RequestFeedback(Base):
+    __tablename__ = "request_feedback"
+    __table_args__ = (CheckConstraint("rating >= 1 AND rating <= 5", name="ck_feedback_rating"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(unique=True, index=True, nullable=False)
+    model_identifier: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    task_category: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    thumbs_up: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

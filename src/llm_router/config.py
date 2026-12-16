@@ -27,6 +27,16 @@ class Settings(BaseSettings):
     ollama_embedding_model: str = "nomic-embed-text"
     ollama_embedding_timeout_ms: int = Field(default=10000, gt=0)
     semantic_cache_embedding_dimensions: int = Field(default=768, gt=0)
+    task_classification_enabled: bool = True
+    adaptive_ucb_exploration_weight: float = Field(default=0.35, ge=0.0)
+    adaptive_quality_weight: float = Field(default=0.45, ge=0.0)
+    adaptive_cost_weight: float = Field(default=0.25, ge=0.0)
+    adaptive_latency_weight: float = Field(default=0.15, ge=0.0)
+    adaptive_reliability_weight: float = Field(default=0.15, ge=0.0)
+    adaptive_ema_alpha: float = Field(default=0.25, gt=0.0, le=1.0)
+    adaptive_min_samples: int = Field(default=3, ge=1)
+    adaptive_feedback_weight: float = Field(default=0.20, ge=0.0, le=0.5)
+    model_cache_ttl_seconds: int = Field(default=30, ge=0)
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 

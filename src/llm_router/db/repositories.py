@@ -1,4 +1,5 @@
 import math
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -7,11 +8,14 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .models.entities import (
+    BenchmarkResult,
     BudgetConfiguration,
     BudgetReservation,
     CacheEntry,
     ModelConfiguration,
+    ModelPerformanceStat,
     RequestAttempt,
+    RequestFeedback,
     RequestLog,
     SemanticCacheEntry,
 )
@@ -95,6 +99,9 @@ class RequestLogRepository:
         cache_hit: bool = False,
         cache_type: str | None = None,
         fallback_used: bool = False,
+        task_category: str | None = None,
+        task_complexity: str | None = None,
+        exploration_used: bool = False,
     ) -> RequestLog:
         computed_total = (
             total_tokens
@@ -120,6 +127,9 @@ class RequestLogRepository:
             cache_hit=cache_hit,
             cache_type=cache_type,
             fallback_used=fallback_used,
+            task_category=task_category,
+            task_complexity=task_complexity,
+            exploration_used=exploration_used,
             latency_ms=latency_ms,
             expected_latency_ms=expected_latency_ms,
             routing_policy=routing_policy,
@@ -142,6 +152,9 @@ class RequestLogRepository:
         status: str = "failed",
         estimated_cost: Decimal | None = None,
         fallback_used: bool = False,
+        task_category: str | None = None,
+        task_complexity: str | None = None,
+        exploration_used: bool = False,
     ) -> RequestLog:
         return self.create(
             request_id=request_id,
@@ -157,6 +170,9 @@ class RequestLogRepository:
             usage_source="none",
             cache_hit=False,
             fallback_used=fallback_used,
+            task_category=task_category,
+            task_complexity=task_complexity,
+            exploration_used=exploration_used,
             latency_ms=latency_ms,
             expected_latency_ms=None,
             routing_policy=routing_policy,
@@ -435,6 +451,221 @@ class SemanticCacheRepository:
         )
         self.session.commit()
         return int(result.rowcount or 0)
+
+
+class BenchmarkRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def record(
+        self,
+        *,
+        model_identifier: str,
+        task_category: str,
+        score: float,
+        sample_count: int,
+        avg_latency_ms: float,
+        evaluated_at: datetime,
+    ) -> BenchmarkResult:
+        row = BenchmarkResult(
+            model_identifier=model_identifier,
+            task_category=task_category,
+            score=score,
+            sample_count=sample_count,
+            avg_latency_ms=avg_latency_ms,
+            evaluated_at=evaluated_at,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def list_for_model(self, model_identifier: str) -> list[BenchmarkResult]:
+        return list(
+            self.session.scalars(
+                select(BenchmarkResult)
+                .where(BenchmarkResult.model_identifier == model_identifier)
+                .order_by(BenchmarkResult.evaluated_at.desc(), BenchmarkResult.id.desc())
+            )
+        )
+
+
+class PerformanceStatsRepository:
+    _sqlite_lock = threading.Lock()
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get_for_task(self, task_category: str) -> dict[str, ModelPerformanceStat]:
+        rows = list(
+            self.session.scalars(
+                select(ModelPerformanceStat).where(
+                    ModelPerformanceStat.task_category == task_category
+                )
+            )
+        )
+        return {row.model_identifier: row for row in rows}
+
+    def list_all(self) -> list[ModelPerformanceStat]:
+        return list(
+            self.session.scalars(
+                select(ModelPerformanceStat).order_by(
+                    ModelPerformanceStat.model_identifier, ModelPerformanceStat.task_category
+                )
+            )
+        )
+
+    def record_execution(
+        self,
+        *,
+        model_identifier: str,
+        task_category: str,
+        success: bool,
+        latency_ms: int,
+        recorded_cost: Decimal,
+        reward: float,
+        ema_alpha: float = 0.25,
+    ) -> ModelPerformanceStat:
+        is_postgres = (
+            self.session.bind is not None and self.session.bind.dialect.name == "postgresql"
+        )
+        if is_postgres:
+            return self._record_execution_tx(
+                model_identifier=model_identifier,
+                task_category=task_category,
+                success=success,
+                latency_ms=latency_ms,
+                recorded_cost=recorded_cost,
+                reward=reward,
+                ema_alpha=ema_alpha,
+                lock_row=True,
+            )
+        with self._sqlite_lock:
+            return self._record_execution_tx(
+                model_identifier=model_identifier,
+                task_category=task_category,
+                success=success,
+                latency_ms=latency_ms,
+                recorded_cost=recorded_cost,
+                reward=reward,
+                ema_alpha=ema_alpha,
+                lock_row=False,
+            )
+
+    def _record_execution_tx(
+        self,
+        *,
+        model_identifier: str,
+        task_category: str,
+        success: bool,
+        latency_ms: int,
+        recorded_cost: Decimal,
+        reward: float,
+        ema_alpha: float,
+        lock_row: bool,
+    ) -> ModelPerformanceStat:
+        stmt = select(ModelPerformanceStat).where(
+            ModelPerformanceStat.model_identifier == model_identifier,
+            ModelPerformanceStat.task_category == task_category,
+        )
+        if lock_row:
+            stmt = stmt.with_for_update()
+
+        stat = self.session.scalar(stmt)
+        if stat is None:
+            stat = ModelPerformanceStat(
+                model_identifier=model_identifier,
+                task_category=task_category,
+                total_requests=1,
+                successful_requests=1 if success else 0,
+                failed_requests=0 if success else 1,
+                avg_latency_ms=float(latency_ms),
+                avg_cost=recorded_cost,
+                avg_reward=reward,
+                feedback_count=0,
+                avg_feedback_score=0.0,
+            )
+            self.session.add(stat)
+        else:
+            stat.total_requests += 1
+            if success:
+                stat.successful_requests += 1
+            else:
+                stat.failed_requests += 1
+            stat.avg_latency_ms = (1.0 - ema_alpha) * stat.avg_latency_ms + ema_alpha * float(
+                latency_ms
+            )
+            prev_cost = Decimal(str(stat.avg_cost))
+            alpha_dec = Decimal(str(ema_alpha))
+            stat.avg_cost = (Decimal("1") - alpha_dec) * prev_cost + alpha_dec * recorded_cost
+            stat.avg_reward = (1.0 - ema_alpha) * stat.avg_reward + ema_alpha * reward
+
+        self.session.commit()
+        self.session.refresh(stat)
+        return stat
+
+    def record_feedback_aggregate(
+        self, *, model_identifier: str, task_category: str, normalized_score: float
+    ) -> None:
+        stmt = select(ModelPerformanceStat).where(
+            ModelPerformanceStat.model_identifier == model_identifier,
+            ModelPerformanceStat.task_category == task_category,
+        )
+        stat = self.session.scalar(stmt)
+        if stat is None:
+            stat = ModelPerformanceStat(
+                model_identifier=model_identifier,
+                task_category=task_category,
+                total_requests=0,
+                successful_requests=0,
+                failed_requests=0,
+                avg_latency_ms=0.0,
+                avg_cost=Decimal("0"),
+                avg_reward=0.0,
+                feedback_count=1,
+                avg_feedback_score=normalized_score,
+            )
+            self.session.add(stat)
+        else:
+            new_count = stat.feedback_count + 1
+            stat.avg_feedback_score = (
+                stat.avg_feedback_score * stat.feedback_count + normalized_score
+            ) / new_count
+            stat.feedback_count = new_count
+        self.session.commit()
+
+
+class FeedbackRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get_by_request_id(self, request_id: UUID) -> RequestFeedback | None:
+        return self.session.scalar(
+            select(RequestFeedback).where(RequestFeedback.request_id == request_id)
+        )
+
+    def create(
+        self,
+        *,
+        request_id: UUID,
+        model_identifier: str,
+        task_category: str,
+        rating: int,
+        thumbs_up: bool | None = None,
+        comment: str | None = None,
+    ) -> RequestFeedback:
+        row = RequestFeedback(
+            request_id=request_id,
+            model_identifier=model_identifier,
+            task_category=task_category,
+            rating=rating,
+            thumbs_up=thumbs_up,
+            comment=comment,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
 
 
 class BudgetRepository:

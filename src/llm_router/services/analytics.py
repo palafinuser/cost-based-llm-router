@@ -3,11 +3,12 @@ from decimal import Decimal
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from llm_router.db.models.entities import RequestLog
+from llm_router.db.models.entities import ModelPerformanceStat, RequestLog
 from llm_router.schemas.responses import (
     AnalyticsOverviewResponse,
     DailyUsageItem,
     ModelAnalyticsItem,
+    PerformanceStatItem,
     RecentRequestItem,
     RecentRequestsResponse,
 )
@@ -34,6 +35,9 @@ class AnalyticsService:
                 func.coalesce(func.sum(case((RequestLog.fallback_used.is_(True), 1), else_=0)), 0),
                 func.coalesce(func.sum(case((RequestLog.cache_type == "exact", 1), else_=0)), 0),
                 func.coalesce(func.sum(case((RequestLog.cache_type == "semantic", 1), else_=0)), 0),
+                func.coalesce(
+                    func.sum(case((RequestLog.exploration_used.is_(True), 1), else_=0)), 0
+                ),
             )
         ).one()
 
@@ -55,6 +59,7 @@ class AnalyticsService:
             estimated_cache_savings=Decimal(str(row[7] or 0)),
             average_latency_ms=round(float(row[8] or 0.0), 2),
             fallback_count=int(row[9] or 0),
+            exploration_count=int(row[12] or 0),
         )
 
     def get_models(self) -> list[ModelAnalyticsItem]:
@@ -137,9 +142,38 @@ class AnalyticsService:
                 cache_hit=record.cache_hit,
                 cache_type=record.cache_type,
                 fallback_used=record.fallback_used,
+                task_category=record.task_category,
+                task_complexity=record.task_complexity,
+                exploration_used=record.exploration_used,
                 error_code=record.error_code,
                 created_at=record.created_at,
             )
             for record in records
         ]
         return RecentRequestsResponse(items=items, total=total, limit=limit, offset=offset)
+
+    def get_performance_stats(self) -> list[PerformanceStatItem]:
+        rows = list(
+            self.session.scalars(
+                select(ModelPerformanceStat).order_by(
+                    ModelPerformanceStat.model_identifier, ModelPerformanceStat.task_category
+                )
+            )
+        )
+        return [
+            PerformanceStatItem(
+                model_identifier=row.model_identifier,
+                task_category=row.task_category,
+                total_requests=row.total_requests,
+                successful_requests=row.successful_requests,
+                failed_requests=row.failed_requests,
+                success_rate=round(row.successful_requests / max(1, row.total_requests), 4),
+                avg_latency_ms=round(row.avg_latency_ms, 2),
+                avg_cost=row.avg_cost,
+                avg_reward=round(row.avg_reward, 4),
+                feedback_count=row.feedback_count,
+                avg_feedback_score=round(row.avg_feedback_score, 4),
+                last_updated_at=row.last_updated_at,
+            )
+            for row in rows
+        ]

@@ -12,8 +12,27 @@ class Usage(BaseModel):
     total_tokens: int = Field(ge=0)
 
 
+class TaskIntelligenceInfo(BaseModel):
+    task: str
+    complexity: str
+    reasoning_required: bool
+    capabilities_required: list[str] = Field(default_factory=list)
+    minimum_quality: str
+    confidence: float = 0.0
+    fallback_used: bool = False
+
+
+class AdaptiveScoreInfo(BaseModel):
+    model_identifier: str
+    base_score: float
+    exploration_bonus: float
+    ucb_score: float
+    task_quality: float
+    sample_count: int
+
+
 class RoutingInfo(BaseModel):
-    policy: Literal["cost_first", "balanced", "quality_first"]
+    policy: Literal["cost_first", "balanced", "quality_first", "adaptive"]
     requested_model: str
     selected_model: str
     provider: str
@@ -22,6 +41,9 @@ class RoutingInfo(BaseModel):
     expected_latency_ms: int | None = Field(default=None, ge=0)
     candidates: list[str] = Field(default_factory=list)
     excluded: dict[str, str] = Field(default_factory=dict)
+    task_classification: TaskIntelligenceInfo | None = None
+    exploration_used: bool = False
+    adaptive_scores: list[AdaptiveScoreInfo] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
@@ -88,6 +110,7 @@ class AnalyticsOverviewResponse(BaseModel):
     estimated_cache_savings: Decimal
     average_latency_ms: float
     fallback_count: int
+    exploration_count: int = 0
 
 
 class ModelAnalyticsItem(BaseModel):
@@ -125,6 +148,9 @@ class RecentRequestItem(BaseModel):
     cache_hit: bool
     cache_type: str | None = None
     fallback_used: bool
+    task_category: str | None = None
+    task_complexity: str | None = None
+    exploration_used: bool = False
     error_code: str | None
     created_at: datetime
 
@@ -157,7 +183,51 @@ class ModelResponse(BaseModel):
     expected_latency_ms: int
     max_context_tokens: int
     capabilities: list[str]
+    task_scores: dict[str, float] = Field(default_factory=dict)
+    profile_source: str = "manual"
+    last_evaluated_at: datetime | None = None
     enabled: bool
+
+
+class BenchmarkResultItem(BaseModel):
+    task_category: str
+    score: float
+    sample_count: int
+    avg_latency_ms: float
+    evaluated_at: datetime
+
+
+class ModelBenchmarkResponse(BaseModel):
+    model_identifier: str
+    quality_tier: str
+    profile_source: str
+    task_scores: dict[str, float]
+    last_evaluated_at: datetime | None = None
+
+
+class PerformanceStatItem(BaseModel):
+    model_identifier: str
+    task_category: str
+    total_requests: int
+    successful_requests: int
+    failed_requests: int
+    success_rate: float
+    avg_latency_ms: float
+    avg_cost: Decimal
+    avg_reward: float
+    feedback_count: int
+    avg_feedback_score: float
+    last_updated_at: datetime
+
+
+class FeedbackResponse(BaseModel):
+    request_id: UUID
+    model_identifier: str
+    task_category: str
+    rating: int
+    thumbs_up: bool | None = None
+    comment: str | None = None
+    created_at: datetime
 
 
 class ProviderStatusItem(BaseModel):

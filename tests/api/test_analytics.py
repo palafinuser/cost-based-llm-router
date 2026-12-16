@@ -18,6 +18,7 @@ def test_analytics_empty_database(client):
         "estimated_cache_savings": "0",
         "average_latency_ms": 0.0,
         "fallback_count": 0,
+        "exploration_count": 0,
     }
     assert client.get("/analytics/models").json() == []
     assert client.get("/analytics/usage").json() == []

@@ -36,7 +36,7 @@ col1, col2, col3 = st.columns(3)
 with col1:
     selected_model = st.selectbox("Model", options=model_options, index=0)
     policy = st.selectbox(
-        "Routing Policy", options=["balanced", "cost_first", "quality_first"], index=0
+        "Routing Policy", options=["balanced", "cost_first", "quality_first", "adaptive"], index=0
     )
 with col2:
     quality_requirement = st.selectbox(
@@ -110,8 +110,37 @@ if result:
     )
 
     with st.expander("Routing Decision Details", expanded=True):
+        task_cls = routing.get("task_classification")
+        if task_cls:
+            st.write(
+                f"**Detected Task:** `{task_cls['task']}` | "
+                f"**Complexity:** `{task_cls['complexity']}` | "
+                f"**Reasoning Required:** `{task_cls['reasoning_required']}`"
+            )
         st.write(f"**Policy:** `{routing['policy']}`")
         st.write(f"**Reason:** {routing['reason']}")
-        st.write(f"**Fallback Used:** `{routing['fallback_used']}`")
+        st.write(
+            f"**Fallback Used:** `{routing['fallback_used']}` | "
+            f"**Exploration Used:** `{routing.get('exploration_used', False)}`"
+        )
         st.write(f"**Candidates:** `{routing.get('candidates', [])}`")
         st.write("**Excluded:**", routing.get("excluded", {}))
+        if routing.get("adaptive_scores"):
+            st.write("**Adaptive UCB Candidate Scores:**")
+            st.dataframe(routing["adaptive_scores"], use_container_width=True)
+
+    with st.expander("Rate This Response (Optional Feedback)"):
+        fb_rating = st.slider("Rating (1-5)", min_value=1, max_value=5, value=4)
+        fb_thumbs = st.radio("Helpful?", options=["Thumbs Up", "Thumbs Down"], horizontal=True)
+        if st.button("Submit Feedback"):
+            try:
+                client.submit_feedback(
+                    {
+                        "request_id": result["request_id"],
+                        "rating": fb_rating,
+                        "thumbs_up": fb_thumbs == "Thumbs Up",
+                    }
+                )
+                st.success("Feedback recorded.")
+            except RouterAPIError as exc:
+                st.error(f"Could not submit feedback: {exc}")

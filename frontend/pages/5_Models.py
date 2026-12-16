@@ -47,6 +47,20 @@ if models:
         except RouterAPIError as exc:
             st.error(f"Failed to update model status: {exc}")
 
+    st.subheader("Run Benchmark Evaluation")
+    b_col1, b_col2 = st.columns([3, 1])
+    bench_target = b_col1.selectbox(
+        "Model to Benchmark", options=model_ids, key="bench_model_select"
+    )
+    update_tier = b_col1.checkbox("Update quality tier from benchmark scores", value=False)
+    if b_col2.button("Run Benchmark"):
+        try:
+            res = client.benchmark_model(bench_target, update_quality_tier=update_tier)
+            st.success(f"Benchmarked `{bench_target}` (tier: {res['quality_tier']}).")
+            st.json(res["task_scores"])
+        except RouterAPIError as exc:
+            st.error(f"Benchmark failed: {exc}")
+
 st.subheader("Ollama Local Discovery")
 discovered_names: list[str] = []
 try:

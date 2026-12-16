@@ -1,12 +1,18 @@
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from llm_router.config import Settings, get_settings
-from llm_router.db.repositories import ModelRegistryRepository
+from llm_router.db.repositories import (
+    BenchmarkRepository,
+    FeedbackRepository,
+    ModelRegistryRepository,
+    PerformanceStatsRepository,
+    RequestLogRepository,
+)
 from llm_router.db.session import database_is_available, get_db
 from llm_router.errors import ProviderError
 from llm_router.providers.ollama import OllamaProvider
@@ -14,11 +20,14 @@ from llm_router.providers.registry import ProviderRegistry, build_provider_regis
 from llm_router.schemas.requests import (
     BudgetUpsertRequest,
     ChatRequest,
+    FeedbackCreateRequest,
+    ModelBenchmarkRequest,
     ModelRegisterRequest,
     ModelStatusUpdateRequest,
 )
 from llm_router.schemas.responses import (
     AnalyticsOverviewResponse,
+    BenchmarkResultItem,
     BudgetResponse,
     BudgetUsageResponse,
     CacheCleanupResponse,
@@ -26,20 +35,25 @@ from llm_router.schemas.responses import (
     DailyUsageItem,
     ErrorDetail,
     ErrorResponse,
+    FeedbackResponse,
     ModelAnalyticsItem,
+    ModelBenchmarkResponse,
     ModelResponse,
     OllamaDiscoveredModel,
     OllamaDiscoveryResponse,
+    PerformanceStatItem,
     ProvidersResponse,
     ProviderStatusItem,
     RecentRequestsResponse,
 )
 from llm_router.services.analytics import AnalyticsService
+from llm_router.services.benchmark import BenchmarkService
 from llm_router.services.budget import BudgetService
 from llm_router.services.cache import CacheService
 from llm_router.services.chat_service import ChatService
+from llm_router.services.classifier import RuleBasedTaskClassifier
 from llm_router.services.embeddings import EmbeddingProvider, OllamaEmbeddingProvider
-from llm_router.services.routing import CostEstimator, RoutingEngine
+from llm_router.services.routing import AdaptiveConfig, CostEstimator, RoutingEngine
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -94,10 +108,20 @@ def chat(
     embedding_provider: EmbeddingProvider | None = Depends(get_embedding_provider),
 ) -> ChatResponse | JSONResponse:
     request_id = uuid4()
+    adaptive_config = AdaptiveConfig(
+        exploration_weight=settings.adaptive_ucb_exploration_weight,
+        quality_weight=settings.adaptive_quality_weight,
+        cost_weight=settings.adaptive_cost_weight,
+        latency_weight=settings.adaptive_latency_weight,
+        reliability_weight=settings.adaptive_reliability_weight,
+        min_samples=settings.adaptive_min_samples,
+        feedback_weight=settings.adaptive_feedback_weight,
+    )
     routing_engine = RoutingEngine(
         CostEstimator(settings.default_output_tokens),
         settings.balanced_cost_weight,
         settings.balanced_latency_weight,
+        adaptive_config=adaptive_config,
     )
     cache_service = CacheService(
         db,
@@ -108,10 +132,16 @@ def chat(
         similarity_threshold=settings.semantic_cache_similarity_threshold,
         embedding_provider=embedding_provider,
     )
+    classifier = RuleBasedTaskClassifier() if settings.task_classification_enabled else None
     try:
-        response = ChatService(providers, db, routing_engine, cache=cache_service).chat(
-            request, request_id
-        )
+        response = ChatService(
+            providers,
+            db,
+            routing_engine,
+            cache=cache_service,
+            classifier=classifier,
+            ema_alpha=settings.adaptive_ema_alpha,
+        ).chat(request, request_id)
     except ProviderError as error:
         logger.warning("chat_failed request_id=%s error=%s", request_id, error.code)
         detail = ErrorResponse(
@@ -131,23 +161,27 @@ def chat(
     return response
 
 
+def _to_model_response(model) -> ModelResponse:
+    return ModelResponse(
+        model_identifier=model.model_identifier,
+        provider=model.provider_name,
+        model_name=model.model_name,
+        quality_tier=model.quality_tier,
+        input_price_per_million=model.input_price_per_million,
+        output_price_per_million=model.output_price_per_million,
+        expected_latency_ms=model.expected_latency_ms,
+        max_context_tokens=model.max_context_tokens,
+        capabilities=model.capabilities,
+        task_scores=model.task_scores or {},
+        profile_source=model.profile_source,
+        last_evaluated_at=model.last_evaluated_at,
+        enabled=model.enabled,
+    )
+
+
 @router.get("/models", response_model=list[ModelResponse])
 def list_models(db: Session = Depends(get_db)) -> list[ModelResponse]:
-    return [
-        ModelResponse(
-            model_identifier=model.model_identifier,
-            provider=model.provider_name,
-            model_name=model.model_name,
-            quality_tier=model.quality_tier,
-            input_price_per_million=model.input_price_per_million,
-            output_price_per_million=model.output_price_per_million,
-            expected_latency_ms=model.expected_latency_ms,
-            max_context_tokens=model.max_context_tokens,
-            capabilities=model.capabilities,
-            enabled=model.enabled,
-        )
-        for model in ModelRegistryRepository(db).list_all()
-    ]
+    return [_to_model_response(model) for model in ModelRegistryRepository(db).list_all()]
 
 
 @router.post("/models", response_model=ModelResponse, status_code=status.HTTP_201_CREATED)
@@ -156,18 +190,7 @@ def register_model(
     db: Session = Depends(get_db),
 ) -> ModelResponse:
     saved = ModelRegistryRepository(db).upsert(request.model_dump())
-    return ModelResponse(
-        model_identifier=saved.model_identifier,
-        provider=saved.provider_name,
-        model_name=saved.model_name,
-        quality_tier=saved.quality_tier,
-        input_price_per_million=saved.input_price_per_million,
-        output_price_per_million=saved.output_price_per_million,
-        expected_latency_ms=saved.expected_latency_ms,
-        max_context_tokens=saved.max_context_tokens,
-        capabilities=saved.capabilities,
-        enabled=saved.enabled,
-    )
+    return _to_model_response(saved)
 
 
 @router.patch(
@@ -194,18 +217,64 @@ def update_model_status(
             content=error.model_dump(mode="json"),
         )
     saved = repo.upsert({"model_identifier": model_identifier, "enabled": request.enabled})
-    return ModelResponse(
-        model_identifier=saved.model_identifier,
-        provider=saved.provider_name,
-        model_name=saved.model_name,
-        quality_tier=saved.quality_tier,
-        input_price_per_million=saved.input_price_per_million,
-        output_price_per_million=saved.output_price_per_million,
-        expected_latency_ms=saved.expected_latency_ms,
-        max_context_tokens=saved.max_context_tokens,
-        capabilities=saved.capabilities,
-        enabled=saved.enabled,
+    return _to_model_response(saved)
+
+
+@router.post(
+    "/models/{model_identifier}/benchmark",
+    response_model=ModelBenchmarkResponse,
+    responses={404: {"model": ErrorResponse}},
+)
+def benchmark_model(
+    model_identifier: str,
+    request: ModelBenchmarkRequest | None = None,
+    db: Session = Depends(get_db),
+    providers: ProviderRegistry = Depends(get_provider_registry),
+) -> ModelBenchmarkResponse | JSONResponse:
+    try:
+        updated, scores = BenchmarkService(db, providers).evaluate_model(
+            model_identifier,
+            update_quality_tier=bool(request.update_quality_tier) if request else False,
+        )
+    except ValueError:
+        error = ErrorResponse(
+            error=ErrorDetail(
+                code="MODEL_NOT_FOUND",
+                message=f"Model '{model_identifier}' is not registered.",
+            )
+        )
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=error.model_dump(mode="json"),
+        )
+    return ModelBenchmarkResponse(
+        model_identifier=updated.model_identifier,
+        quality_tier=updated.quality_tier,
+        profile_source=updated.profile_source,
+        task_scores=scores,
+        last_evaluated_at=updated.last_evaluated_at,
     )
+
+
+@router.get(
+    "/models/{model_identifier}/benchmarks",
+    response_model=list[BenchmarkResultItem],
+)
+def list_model_benchmarks(
+    model_identifier: str,
+    db: Session = Depends(get_db),
+) -> list[BenchmarkResultItem]:
+    rows = BenchmarkRepository(db).list_for_model(model_identifier)
+    return [
+        BenchmarkResultItem(
+            task_category=row.task_category,
+            score=row.score,
+            sample_count=row.sample_count,
+            avg_latency_ms=row.avg_latency_ms,
+            evaluated_at=row.evaluated_at,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/providers", response_model=ProvidersResponse)
@@ -334,3 +403,76 @@ def analytics_recent_requests(
     db: Session = Depends(get_db),
 ) -> RecentRequestsResponse:
     return AnalyticsService(db).get_recent_requests(limit=limit, offset=offset)
+
+
+@router.get("/analytics/performance", response_model=list[PerformanceStatItem])
+def analytics_performance(db: Session = Depends(get_db)) -> list[PerformanceStatItem]:
+    return AnalyticsService(db).get_performance_stats()
+
+
+@router.post(
+    "/feedback",
+    response_model=FeedbackResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+def submit_feedback(
+    request: FeedbackCreateRequest,
+    db: Session = Depends(get_db),
+) -> FeedbackResponse | JSONResponse:
+    try:
+        req_uuid = UUID(request.request_id)
+    except ValueError:
+        error = ErrorResponse(
+            error=ErrorDetail(code="INVALID_REQUEST_ID", message="Invalid request_id UUID.")
+        )
+        return JSONResponse(status_code=422, content=error.model_dump(mode="json"))
+
+    log = RequestLogRepository(db).get_by_request_id(req_uuid)
+    if log is None:
+        error = ErrorResponse(
+            error=ErrorDetail(
+                code="REQUEST_NOT_FOUND",
+                message=f"Request '{request.request_id}' not found.",
+            )
+        )
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND, content=error.model_dump(mode="json")
+        )
+
+    fb_repo = FeedbackRepository(db)
+    if fb_repo.get_by_request_id(req_uuid) is not None:
+        error = ErrorResponse(
+            error=ErrorDetail(
+                code="FEEDBACK_ALREADY_EXISTS",
+                message="Feedback has already been submitted for this request.",
+            )
+        )
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT, content=error.model_dump(mode="json")
+        )
+
+    task_cat = log.task_category or "general"
+    saved = fb_repo.create(
+        request_id=req_uuid,
+        model_identifier=log.model,
+        task_category=task_cat,
+        rating=request.rating,
+        thumbs_up=request.thumbs_up,
+        comment=request.comment,
+    )
+    normalized = (request.rating - 1) / 4.0
+    PerformanceStatsRepository(db).record_feedback_aggregate(
+        model_identifier=log.model,
+        task_category=task_cat,
+        normalized_score=normalized,
+    )
+    return FeedbackResponse(
+        request_id=saved.request_id,
+        model_identifier=saved.model_identifier,
+        task_category=saved.task_category,
+        rating=saved.rating,
+        thumbs_up=saved.thumbs_up,
+        comment=saved.comment,
+        created_at=saved.created_at,
+    )

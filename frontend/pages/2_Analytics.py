@@ -30,6 +30,7 @@ try:
         overview = client.analytics_overview()
         models_data = client.analytics_models()
         usage_data = client.analytics_usage()
+        perf_data = client.analytics_performance()
 except RouterAPIError as exc:
     st.error(f"Failed to load analytics: {exc}")
     st.stop()
@@ -46,7 +47,15 @@ c6.metric("Recorded Cost", str(overview["total_recorded_cost"]))
 c7.metric("Est. Cache Savings", str(overview["estimated_cache_savings"]))
 c8.metric("Avg Latency (ms)", overview["average_latency_ms"])
 
-st.metric("Fallback Count", overview["fallback_count"])
+f1, f2 = st.columns(2)
+f1.metric("Fallback Count", overview["fallback_count"])
+f2.metric("Adaptive Explorations", overview.get("exploration_count", 0))
+
+st.subheader("Adaptive Performance by Model & Task")
+if not perf_data:
+    st.write("No adaptive performance statistics recorded yet.")
+else:
+    st.dataframe(pd.DataFrame(perf_data), use_container_width=True)
 
 st.subheader("Per-Model Distribution")
 if not models_data:

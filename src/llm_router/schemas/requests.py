@@ -8,7 +8,7 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=10_000)
     model: str = "auto"
-    policy: Literal["cost_first", "balanced", "quality_first"] = "balanced"
+    policy: Literal["cost_first", "balanced", "quality_first", "adaptive"] = "balanced"
     quality_requirement: Literal["basic", "standard", "high"] = "standard"
     max_cost: Decimal | None = Field(default=None, ge=0)
     max_latency_ms: int | None = Field(default=None, gt=0)
@@ -59,3 +59,16 @@ class ModelRegisterRequest(BaseModel):
 class ModelStatusUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+
+
+class FeedbackCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=1)
+    rating: int = Field(ge=1, le=5)
+    thumbs_up: bool | None = None
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+class ModelBenchmarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    update_quality_tier: bool = False

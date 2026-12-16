@@ -13,6 +13,16 @@ MOCK_MODELS: tuple[dict[str, object], ...] = (
         "expected_latency_ms": 200,
         "max_context_tokens": 10_000,
         "capabilities": ["chat"],
+        "task_scores": {
+            "general": 0.72,
+            "coding": 0.65,
+            "reasoning": 0.62,
+            "mathematics": 0.60,
+            "summarization": 0.76,
+            "creative": 0.70,
+            "extraction": 0.78,
+        },
+        "profile_source": "seed",
         "enabled": True,
     },
     {
@@ -25,6 +35,16 @@ MOCK_MODELS: tuple[dict[str, object], ...] = (
         "expected_latency_ms": 700,
         "max_context_tokens": 20_000,
         "capabilities": ["chat", "tools"],
+        "task_scores": {
+            "general": 0.88,
+            "coding": 0.91,
+            "reasoning": 0.89,
+            "mathematics": 0.87,
+            "summarization": 0.86,
+            "creative": 0.85,
+            "extraction": 0.88,
+        },
+        "profile_source": "seed",
         "enabled": True,
     },
 )
