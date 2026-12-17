@@ -71,9 +71,12 @@ export interface ModelItem {
   model_identifier: string;
   provider: string;
   model_name: string;
+  display_name?: string;
   quality_tier: "low" | "medium" | "high";
   input_price_per_million: string;
   output_price_per_million: string;
+  pricing_known?: boolean;
+  pricing_source?: string;
   expected_latency_ms: number;
   max_context_tokens: number;
   capabilities: string[];
@@ -85,11 +88,14 @@ export interface ModelItem {
 
 export interface ModelRegisterPayload {
   model_identifier: string;
-  provider_name: "ollama" | "mock";
+  provider_name: string;
   model_name: string;
+  display_name?: string;
   quality_tier: "low" | "medium" | "high";
   input_price_per_million: number;
   output_price_per_million: number;
+  pricing_known?: boolean;
+  pricing_source?: "seed" | "manual" | "provider" | "unknown";
   expected_latency_ms: number;
   max_context_tokens: number;
   capabilities: string[];
@@ -263,4 +269,55 @@ export interface RuntimeSettings {
   ollama_embedding_model: string;
   task_classification_enabled: boolean;
   model_cache_ttl_seconds: number;
+}
+
+export interface ProviderPreset {
+  provider_type: string;
+  display_name: string;
+  default_base_url: string | null;
+  requires_api_key: boolean;
+  supports_discovery: boolean;
+  description: string;
+}
+
+export interface ProviderConfig {
+  provider_id: string;
+  provider_type: string;
+  display_name: string;
+  base_url: string | null;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+  enabled: boolean;
+  connection_status: string;
+  last_error: string | null;
+  last_connected_at: string | null;
+  registered_model_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProviderConnectionTest {
+  provider_id: string;
+  status: string;
+  message: string;
+  http_status: number | null;
+  latency_ms: number | null;
+}
+
+export interface DiscoveredCloudModel {
+  model_name: string;
+  display_name: string;
+  context_window: number | null;
+  input_price_per_million: string | null;
+  output_price_per_million: string | null;
+  pricing_known: boolean;
+  capabilities: string[];
+  registered: boolean;
+  enabled: boolean;
+  model_identifiers: string[];
+}
+
+export interface CloudModelDiscovery {
+  provider_id: string;
+  models: DiscoveredCloudModel[];
 }

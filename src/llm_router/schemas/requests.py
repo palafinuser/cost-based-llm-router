@@ -37,17 +37,20 @@ class BudgetUpsertRequest(BaseModel):
 class ModelRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model_identifier: str = Field(min_length=1, max_length=128)
-    provider_name: Literal["ollama", "mock"] = "ollama"
+    provider_name: str = Field(default="ollama", min_length=1, max_length=64)
     model_name: str = Field(min_length=1, max_length=128)
+    display_name: str = Field(default="", max_length=128)
     quality_tier: Literal["low", "medium", "high"]
     input_price_per_million: Decimal = Field(default=Decimal("0"), ge=0)
     output_price_per_million: Decimal = Field(default=Decimal("0"), ge=0)
+    pricing_known: bool = True
+    pricing_source: Literal["seed", "manual", "provider", "unknown"] = "manual"
     expected_latency_ms: int = Field(default=1000, ge=0)
     max_context_tokens: int = Field(default=8192, gt=0)
     capabilities: list[str] = Field(default_factory=list)
     enabled: bool = True
 
-    @field_validator("model_identifier", "model_name")
+    @field_validator("model_identifier", "model_name", "provider_name")
     @classmethod
     def must_not_be_blank(cls, value: str) -> str:
         value = value.strip()
@@ -58,7 +61,16 @@ class ModelRegisterRequest(BaseModel):
 
 class ModelStatusUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: bool
+    enabled: bool | None = None
+    display_name: str | None = Field(default=None, max_length=128)
+    quality_tier: Literal["low", "medium", "high"] | None = None
+    input_price_per_million: Decimal | None = Field(default=None, ge=0)
+    output_price_per_million: Decimal | None = Field(default=None, ge=0)
+    pricing_known: bool | None = None
+    pricing_source: Literal["seed", "manual", "provider", "unknown"] | None = None
+    expected_latency_ms: int | None = Field(default=None, ge=0)
+    max_context_tokens: int | None = Field(default=None, gt=0)
+    capabilities: list[str] | None = None
 
 
 class FeedbackCreateRequest(BaseModel):
@@ -86,3 +98,23 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     semantic_cache_enabled: bool | None = None
     semantic_cache_similarity_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     task_classification_enabled: bool | None = None
+
+
+class ProviderConfigCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_type: Literal[
+        "openai", "anthropic", "gemini", "openrouter", "groq", "deepseek", "mistral", "custom"
+    ]
+    provider_id: str | None = Field(default=None, min_length=1, max_length=64)
+    display_name: str | None = Field(default=None, max_length=128)
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: str | None = Field(default=None, max_length=512)
+    enabled: bool = True
+
+
+class ProviderConfigUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str | None = Field(default=None, min_length=1, max_length=128)
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: str | None = Field(default=None, max_length=512)
+    enabled: bool | None = None

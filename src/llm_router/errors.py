@@ -23,6 +23,11 @@ class ProviderRateLimitError(ProviderError):
     public_message = "The provider rate limit was reached."
 
 
+class ProviderQuotaError(ProviderError):
+    code = "PROVIDER_INSUFFICIENT_QUOTA"
+    public_message = "The provider account has insufficient credits or quota."
+
+
 class InvalidProviderResponseError(ProviderError):
     code = "INVALID_PROVIDER_RESPONSE"
     public_message = "The provider returned an invalid response."

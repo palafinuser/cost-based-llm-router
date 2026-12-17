@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime
 from functools import lru_cache
 from uuid import UUID, uuid4
 
@@ -12,13 +13,19 @@ from llm_router.db.repositories import (
     FeedbackRepository,
     ModelRegistryRepository,
     PerformanceStatsRepository,
+    ProviderConfigRepository,
     RequestAttemptRepository,
     RequestLogRepository,
 )
 from llm_router.db.session import database_is_available, get_db
 from llm_router.errors import ProviderError
 from llm_router.providers.ollama import OllamaProvider
-from llm_router.providers.registry import ProviderRegistry, build_provider_registry
+from llm_router.providers.presets import PROVIDER_PRESETS
+from llm_router.providers.registry import (
+    ProviderRegistry,
+    build_provider_registry,
+    instantiate_cloud_provider,
+)
 from llm_router.schemas.requests import (
     BudgetUpsertRequest,
     ChatRequest,
@@ -26,6 +33,8 @@ from llm_router.schemas.requests import (
     ModelBenchmarkRequest,
     ModelRegisterRequest,
     ModelStatusUpdateRequest,
+    ProviderConfigCreateRequest,
+    ProviderConfigUpdateRequest,
     RuntimeSettingsUpdateRequest,
 )
 from llm_router.schemas.responses import (
@@ -35,7 +44,9 @@ from llm_router.schemas.responses import (
     BudgetUsageResponse,
     CacheCleanupResponse,
     ChatResponse,
+    CloudModelDiscoveryResponse,
     DailyUsageItem,
+    DiscoveredCloudModelItem,
     ErrorDetail,
     ErrorResponse,
     FeedbackResponse,
@@ -45,6 +56,9 @@ from llm_router.schemas.responses import (
     OllamaDiscoveredModel,
     OllamaDiscoveryResponse,
     PerformanceStatItem,
+    ProviderConfigResponse,
+    ProviderConnectionTestResponse,
+    ProviderPresetResponse,
     ProvidersResponse,
     ProviderStatusItem,
     RecentRequestItem,
@@ -60,6 +74,7 @@ from llm_router.services.cache import CacheService
 from llm_router.services.chat_service import ChatService
 from llm_router.services.classifier import RuleBasedTaskClassifier
 from llm_router.services.embeddings import EmbeddingProvider, OllamaEmbeddingProvider
+from llm_router.services.encryption import EncryptionConfigError, SecretEncryptor, mask_api_key
 from llm_router.services.routing import AdaptiveConfig, CostEstimator, RoutingEngine
 
 logger = logging.getLogger(__name__)
@@ -88,9 +103,10 @@ def ready() -> dict[str, str] | JSONResponse:
 
 
 def get_provider_registry(
+    db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ProviderRegistry:
-    return build_provider_registry(settings)
+    return build_provider_registry(settings, db)
 
 
 @lru_cache(maxsize=4)
@@ -223,9 +239,12 @@ def _to_model_response(model) -> ModelResponse:
         model_identifier=model.model_identifier,
         provider=model.provider_name,
         model_name=model.model_name,
+        display_name=getattr(model, "display_name", "") or model.model_identifier,
         quality_tier=model.quality_tier,
         input_price_per_million=model.input_price_per_million,
         output_price_per_million=model.output_price_per_million,
+        pricing_known=getattr(model, "pricing_known", True),
+        pricing_source=getattr(model, "pricing_source", "manual"),
         expected_latency_ms=model.expected_latency_ms,
         max_context_tokens=model.max_context_tokens,
         capabilities=model.capabilities,
@@ -273,7 +292,9 @@ def update_model_status(
             status_code=status.HTTP_404_NOT_FOUND,
             content=error.model_dump(mode="json"),
         )
-    saved = repo.upsert({"model_identifier": model_identifier, "enabled": request.enabled})
+    updates = request.model_dump(exclude_none=True)
+    updates["model_identifier"] = model_identifier
+    saved = repo.upsert(updates)
     return _to_model_response(saved)
 
 
@@ -632,3 +653,330 @@ def update_runtime_settings(
     for field, value in request.model_dump(exclude_none=True).items():
         setattr(settings, field, value)
     return _to_settings_response(settings)
+
+
+def _to_provider_config_response(cfg, model_count: int) -> ProviderConfigResponse:
+    return ProviderConfigResponse(
+        provider_id=cfg.provider_id,
+        provider_type=cfg.provider_type,
+        display_name=cfg.display_name,
+        base_url=cfg.base_url,
+        has_api_key=bool(cfg.encrypted_api_key),
+        api_key_hint=cfg.api_key_hint,
+        enabled=cfg.enabled,
+        connection_status=cfg.connection_status,
+        last_error=cfg.last_error,
+        last_connected_at=cfg.last_connected_at,
+        registered_model_count=model_count,
+        created_at=cfg.created_at,
+        updated_at=cfg.updated_at,
+    )
+
+
+def _provider_not_found(provider_id: str) -> JSONResponse:
+    error = ErrorResponse(
+        error=ErrorDetail(
+            code="PROVIDER_NOT_FOUND",
+            message=f"Provider '{provider_id}' is not configured.",
+        )
+    )
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND, content=error.model_dump(mode="json")
+    )
+
+
+@router.get("/providers/presets", response_model=list[ProviderPresetResponse])
+def list_provider_presets() -> list[ProviderPresetResponse]:
+    return [
+        ProviderPresetResponse(
+            provider_type=p.provider_type,
+            display_name=p.display_name,
+            default_base_url=p.default_base_url,
+            requires_api_key=p.requires_api_key,
+            supports_discovery=p.supports_discovery,
+            description=p.description,
+        )
+        for p in PROVIDER_PRESETS.values()
+    ]
+
+
+@router.get("/providers/configs", response_model=list[ProviderConfigResponse])
+def list_provider_configs(db: Session = Depends(get_db)) -> list[ProviderConfigResponse]:
+    configs = ProviderConfigRepository(db).list_all()
+    models = ModelRegistryRepository(db).list_all()
+    counts: dict[str, int] = {}
+    for m in models:
+        counts[m.provider_name] = counts.get(m.provider_name, 0) + 1
+    return [_to_provider_config_response(c, counts.get(c.provider_id, 0)) for c in configs]
+
+
+@router.post(
+    "/providers/configs",
+    response_model=ProviderConfigResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={400: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+def create_provider_config(
+    request: ProviderConfigCreateRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ProviderConfigResponse | JSONResponse:
+    preset = PROVIDER_PRESETS[request.provider_type]
+    provider_id = (request.provider_id or request.provider_type).strip().lower()
+    if provider_id in ("mock", "ollama"):
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    code="INVALID_PROVIDER_ID",
+                    message=f"'{provider_id}' is reserved for local providers.",
+                )
+            ).model_dump(mode="json"),
+        )
+
+    repo = ProviderConfigRepository(db)
+    if repo.get(provider_id) is not None:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    code="PROVIDER_ALREADY_EXISTS",
+                    message=f"Provider '{provider_id}' is already configured.",
+                )
+            ).model_dump(mode="json"),
+        )
+
+    base_url = (request.base_url or preset.default_base_url or "").strip() or None
+    if not base_url:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    code="MISSING_BASE_URL",
+                    message="Base URL is required for custom providers.",
+                )
+            ).model_dump(mode="json"),
+        )
+
+    clean_key = request.api_key.strip() if request.api_key else None
+    if preset.requires_api_key and not clean_key:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    code="MISSING_API_KEY",
+                    message=f"An API key is required for {preset.display_name}.",
+                )
+            ).model_dump(mode="json"),
+        )
+
+    encrypted_key: str | None = None
+    hint: str | None = None
+    if clean_key:
+        try:
+            encrypted_key = SecretEncryptor(settings.provider_encryption_key).encrypt(clean_key)
+        except EncryptionConfigError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content=ErrorResponse(
+                    error=ErrorDetail(code="ENCRYPTION_NOT_CONFIGURED", message=str(exc))
+                ).model_dump(mode="json"),
+            )
+        hint = mask_api_key(clean_key)
+
+    created = repo.create(
+        provider_id=provider_id,
+        provider_type=request.provider_type,
+        display_name=(request.display_name or preset.display_name).strip(),
+        base_url=base_url,
+        encrypted_api_key=encrypted_key,
+        api_key_hint=hint,
+        enabled=request.enabled,
+        connection_status="untested",
+    )
+    return _to_provider_config_response(created, 0)
+
+
+@router.patch(
+    "/providers/configs/{provider_id}",
+    response_model=ProviderConfigResponse,
+    responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def update_provider_config(
+    provider_id: str,
+    request: ProviderConfigUpdateRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ProviderConfigResponse | JSONResponse:
+    repo = ProviderConfigRepository(db)
+    cfg = repo.get(provider_id)
+    if cfg is None:
+        return _provider_not_found(provider_id)
+
+    updates: dict[str, object] = {}
+    if request.display_name is not None:
+        updates["display_name"] = request.display_name.strip()
+    if request.base_url is not None:
+        updates["base_url"] = request.base_url.strip() or cfg.base_url
+    if request.enabled is not None:
+        updates["enabled"] = request.enabled
+    # Only replace API key when a non-empty key is explicitly provided.
+    if request.api_key is not None and request.api_key.strip():
+        clean_key = request.api_key.strip()
+        try:
+            updates["encrypted_api_key"] = SecretEncryptor(
+                settings.provider_encryption_key
+            ).encrypt(clean_key)
+        except EncryptionConfigError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content=ErrorResponse(
+                    error=ErrorDetail(code="ENCRYPTION_NOT_CONFIGURED", message=str(exc))
+                ).model_dump(mode="json"),
+            )
+        updates["api_key_hint"] = mask_api_key(clean_key)
+        updates["connection_status"] = "untested"
+        updates["last_error"] = None
+
+    updated = repo.update(cfg, **updates) if updates else cfg
+    model_count = sum(
+        1 for m in ModelRegistryRepository(db).list_all() if m.provider_name == provider_id
+    )
+    return _to_provider_config_response(updated, model_count)
+
+
+@router.delete(
+    "/providers/configs/{provider_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"model": ErrorResponse}},
+)
+def delete_provider_config(provider_id: str, db: Session = Depends(get_db)):
+    repo = ProviderConfigRepository(db)
+    cfg = repo.get(provider_id)
+    if cfg is None:
+        return _provider_not_found(provider_id)
+    repo.delete(cfg)
+    return None
+
+
+@router.post(
+    "/providers/configs/{provider_id}/test",
+    response_model=ProviderConnectionTestResponse,
+    responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def test_provider_connection(
+    provider_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ProviderConnectionTestResponse | JSONResponse:
+    repo = ProviderConfigRepository(db)
+    cfg = repo.get(provider_id)
+    if cfg is None:
+        return _provider_not_found(provider_id)
+
+    instance = instantiate_cloud_provider(cfg, settings)
+    if instance is None:
+        repo.update(
+            cfg,
+            connection_status="failed",
+            last_error="Missing or invalid encryption key / credentials.",
+        )
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    code="PROVIDER_CONFIGURATION_INVALID",
+                    message="Could not initialize provider with current credentials or encryption key.",
+                )
+            ).model_dump(mode="json"),
+        )
+
+    health_res = instance.test_connection()
+    if health_res.status == "connected":
+        repo.update(
+            cfg,
+            connection_status="connected",
+            last_error=None,
+            last_connected_at=datetime.now(UTC),
+        )
+    else:
+        repo.update(cfg, connection_status="failed", last_error=health_res.message)
+
+    return ProviderConnectionTestResponse(
+        provider_id=provider_id,
+        status=health_res.status,
+        message=health_res.message,
+        http_status=health_res.http_status,
+        latency_ms=health_res.latency_ms,
+    )
+
+
+@router.get(
+    "/providers/configs/{provider_id}/models",
+    response_model=CloudModelDiscoveryResponse,
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        502: {"model": ErrorResponse},
+    },
+)
+def discover_cloud_provider_models(
+    provider_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CloudModelDiscoveryResponse | JSONResponse:
+    repo = ProviderConfigRepository(db)
+    cfg = repo.get(provider_id)
+    if cfg is None:
+        return _provider_not_found(provider_id)
+
+    instance = instantiate_cloud_provider(cfg, settings)
+    if instance is None:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    code="PROVIDER_CONFIGURATION_INVALID",
+                    message="Could not initialize provider with current credentials.",
+                )
+            ).model_dump(mode="json"),
+        )
+
+    try:
+        discovered = instance.discover_models()
+    except ProviderError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content=ErrorResponse(
+                error=ErrorDetail(code=exc.code, message=exc.public_message)
+            ).model_dump(mode="json"),
+        )
+
+    registered = [
+        m for m in ModelRegistryRepository(db).list_all() if m.provider_name == provider_id
+    ]
+    by_name: dict[str, list] = {}
+    for m in registered:
+        by_name.setdefault(m.model_name, []).append(m)
+
+    items = []
+    for d in discovered:
+        matches = by_name.get(d.model_name, [])
+        pricing_known = (
+            d.input_price_per_million is not None and d.output_price_per_million is not None
+        )
+        items.append(
+            DiscoveredCloudModelItem(
+                model_name=d.model_name,
+                display_name=d.display_name,
+                context_window=d.context_window,
+                input_price_per_million=d.input_price_per_million,
+                output_price_per_million=d.output_price_per_million,
+                pricing_known=pricing_known,
+                capabilities=d.capabilities,
+                registered=bool(matches),
+                enabled=any(m.enabled for m in matches),
+                model_identifiers=[m.model_identifier for m in matches],
+            )
+        )
+    return CloudModelDiscoveryResponse(provider_id=provider_id, models=items)

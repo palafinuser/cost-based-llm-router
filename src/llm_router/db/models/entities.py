@@ -28,6 +28,7 @@ class ModelConfiguration(Base):
     provider_name: Mapped[str] = mapped_column(String(64), index=True)
     model_identifier: Mapped[str] = mapped_column(String(128), unique=True)
     model_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    display_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     quality_tier: Mapped[str] = mapped_column(String(16), default="medium", nullable=False)
     input_price_per_million: Mapped[Decimal] = mapped_column(
         Numeric(12, 6), default=0, nullable=False
@@ -35,6 +36,8 @@ class ModelConfiguration(Base):
     output_price_per_million: Mapped[Decimal] = mapped_column(
         Numeric(12, 6), default=0, nullable=False
     )
+    pricing_known: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    pricing_source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
     expected_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_context_tokens: Mapped[int] = mapped_column(Integer, default=10000, nullable=False)
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
@@ -240,4 +243,27 @@ class SemanticCacheEntry(Base):
     hit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_accessed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class ProviderConfiguration(Base):
+    __tablename__ = "provider_configurations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    provider_type: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    api_key_hint: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    connection_status: Mapped[str] = mapped_column(String(32), default="untested", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    last_connected_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

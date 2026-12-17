@@ -5,6 +5,7 @@ import type {
   BudgetUsageResponse,
   ChatRequestPayload,
   ChatResponse,
+  CloudModelDiscovery,
   DailyUsageItem,
   ModelAnalyticsItem,
   ModelBenchmarkResponse,
@@ -12,6 +13,9 @@ import type {
   ModelRegisterPayload,
   OllamaDiscoveredModel,
   PerformanceStatItem,
+  ProviderConfig,
+  ProviderConnectionTest,
+  ProviderPreset,
   ProviderStatusItem,
   RecentRequestsResponse,
   RequestDetailResponse,
@@ -86,6 +90,23 @@ export const routerApi = {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     }),
+  updateModel: (
+    modelId: string,
+    payload: Partial<{
+      enabled: boolean;
+      quality_tier: "low" | "medium" | "high";
+      input_price_per_million: number;
+      output_price_per_million: number;
+      pricing_known: boolean;
+      pricing_source: "seed" | "manual" | "provider" | "unknown";
+      expected_latency_ms: number;
+      max_context_tokens: number;
+    }>
+  ) =>
+    request<ModelItem>(`/models/${encodeURIComponent(modelId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   benchmarkModel: (
     modelId: string,
     payload: { update_quality_tier?: boolean; max_tokens?: number } = {}
@@ -97,6 +118,46 @@ export const routerApi = {
   listModelBenchmarks: (modelId: string) =>
     request<BenchmarkResultItem[]>(`/models/${encodeURIComponent(modelId)}/benchmarks`),
   listProviders: () => request<{ providers: ProviderStatusItem[] }>("/providers"),
+  listProviderPresets: () => request<ProviderPreset[]>("/providers/presets"),
+  listProviderConfigs: () => request<ProviderConfig[]>("/providers/configs"),
+  createProviderConfig: (payload: {
+    provider_type: string;
+    provider_id?: string;
+    display_name?: string;
+    base_url?: string;
+    api_key?: string;
+    enabled?: boolean;
+  }) =>
+    request<ProviderConfig>("/providers/configs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateProviderConfig: (
+    providerId: string,
+    payload: {
+      display_name?: string;
+      base_url?: string;
+      api_key?: string;
+      enabled?: boolean;
+    }
+  ) =>
+    request<ProviderConfig>(`/providers/configs/${encodeURIComponent(providerId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteProviderConfig: (providerId: string) =>
+    request<void>(`/providers/configs/${encodeURIComponent(providerId)}`, {
+      method: "DELETE",
+    }),
+  testProviderConnection: (providerId: string) =>
+    request<ProviderConnectionTest>(
+      `/providers/configs/${encodeURIComponent(providerId)}/test`,
+      { method: "POST" }
+    ),
+  discoverCloudModels: (providerId: string) =>
+    request<CloudModelDiscovery>(
+      `/providers/configs/${encodeURIComponent(providerId)}/models`
+    ),
   discoverOllamaModels: () =>
     request<{ available: boolean; models: OllamaDiscoveredModel[] }>("/providers/ollama/models"),
   cleanupCache: () => request<{ deleted_entries: number }>("/cache/cleanup", { method: "POST" }),

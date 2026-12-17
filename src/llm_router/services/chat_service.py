@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from llm_router.db.repositories import (
     ModelRegistryRepository,
     PerformanceStatsRepository,
+    ProviderConfigRepository,
     RequestAttemptRepository,
     RequestLogRepository,
 )
@@ -51,6 +52,7 @@ class ChatService:
         self.logs = RequestLogRepository(session)
         self.attempts = RequestAttemptRepository(session)
         self.perf_stats = PerformanceStatsRepository(session)
+        self.provider_configs = ProviderConfigRepository(session)
         self.router = router
         self.cache = cache or CacheService(session)
         self.budget = budget or BudgetService(session)
@@ -70,6 +72,9 @@ class ChatService:
             fallback_used=classification.fallback_used,
         )
         available_models = self.models.list_all(ttl_seconds=self.model_cache_ttl_seconds)
+        disabled_providers = {
+            cfg.provider_id for cfg in self.provider_configs.list_all() if not cfg.enabled
+        }
         perf_stats = (
             self.perf_stats.get_for_task(classification.task)
             if request.policy == "adaptive"
@@ -84,6 +89,7 @@ class ChatService:
                 failed_models,
                 task_category=classification.task,
                 performance_stats=perf_stats,
+                disabled_providers=disabled_providers,
             )
             candidate = decision.selected
             adaptive_scores_info = [
@@ -220,6 +226,7 @@ class ChatService:
                             failed_models,
                             task_category=classification.task,
                             performance_stats=perf_stats,
+                            disabled_providers=disabled_providers,
                         )
                     except ProviderError:
                         self.logs.record_failure(
@@ -343,9 +350,9 @@ class ChatService:
                     adaptive_scores=adaptive_scores_info,
                 ),
                 usage=Usage(
-                    input_tokens=result.input_tokens,
-                    output_tokens=result.output_tokens,
-                    total_tokens=result.input_tokens + result.output_tokens,
+                    input_tokens=result.input_tokens or 0,
+                    output_tokens=result.output_tokens or 0,
+                    total_tokens=(result.input_tokens or 0) + (result.output_tokens or 0),
                 ),
                 estimated_cost=candidate.estimated_cost,
                 actual_cost=recorded_cost,

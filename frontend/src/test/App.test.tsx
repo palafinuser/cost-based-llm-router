@@ -63,6 +63,17 @@ function mockFetchHandlers(overrides: Record<string, unknown> = {}) {
       task_classification_enabled: true,
       model_cache_ttl_seconds: 30,
     },
+    "/providers/presets": [
+      {
+        provider_type: "openai",
+        display_name: "OpenAI",
+        default_base_url: "https://api.openai.com/v1",
+        requires_api_key: true,
+        supports_discovery: true,
+        description: "OpenAI",
+      },
+    ],
+    "/providers/configs": [],
     ...overrides,
   };
 
@@ -123,6 +134,26 @@ function mockFetchHandlers(overrides: Record<string, unknown> = {}) {
     }
 
     const payload = defaults[path];
+    if (path === "/providers/configs" && init?.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          provider_id: "openai",
+          provider_type: "openai",
+          display_name: "OpenAI",
+          base_url: "https://api.openai.com/v1",
+          has_api_key: true,
+          api_key_hint: "sk-••••9999",
+          enabled: true,
+          connection_status: "untested",
+          last_error: null,
+          last_connected_at: null,
+          registered_model_count: 0,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      );
+    }
     if (payload !== undefined) {
       return new Response(JSON.stringify(payload), {
         status: 200,
@@ -184,6 +215,26 @@ describe("Cost-Based LLM Router Frontend", () => {
       expect(spy).toHaveBeenCalledWith(
         expect.stringContaining("/models/mock-small"),
         expect.objectContaining({ method: "PATCH" })
+      );
+    });
+  });
+
+  it("allows adding a cloud provider on Settings page", async () => {
+    const spy = mockFetchHandlers();
+    window.history.pushState({}, "", "/settings");
+    render(<App />);
+
+    const addBtn = await screen.findByRole("button", { name: /Add Provider/i });
+    fireEvent.click(addBtn);
+
+    const keyInput = await screen.findByPlaceholderText("sk-...");
+    fireEvent.change(keyInput, { target: { value: "sk-test-9999" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Provider/i }));
+
+    await waitFor(() => {
+      expect(spy).toHaveBeenCalledWith(
+        expect.stringContaining("/providers/configs"),
+        expect.objectContaining({ method: "POST" })
       );
     });
   });

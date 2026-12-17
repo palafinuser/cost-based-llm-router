@@ -10,6 +10,8 @@ def calculate_recorded_cost(
     estimated_cost: Decimal,
 ) -> tuple[Decimal, str]:
     """Calculate recorded cost from reported token usage or fall back to pre-call estimate."""
+    if model.pricing_known is False:
+        return estimated_cost, "estimated"
     if input_tokens is not None and output_tokens is not None:
         input_cost = Decimal(input_tokens) * model.input_price_per_million / Decimal(1_000_000)
         output_cost = Decimal(output_tokens) * model.output_price_per_million / Decimal(1_000_000)

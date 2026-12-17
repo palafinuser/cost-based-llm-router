@@ -15,6 +15,7 @@ from .models.entities import (
     CacheEntry,
     ModelConfiguration,
     ModelPerformanceStat,
+    ProviderConfiguration,
     RequestAttempt,
     RequestFeedback,
     RequestLog,
@@ -710,6 +711,50 @@ class FeedbackRepository:
         self.session.commit()
         self.session.refresh(row)
         return row
+
+
+class ProviderConfigRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def list_all(self) -> list[ProviderConfiguration]:
+        return list(
+            self.session.scalars(
+                select(ProviderConfiguration).order_by(ProviderConfiguration.provider_id)
+            )
+        )
+
+    def list_enabled(self) -> list[ProviderConfiguration]:
+        return list(
+            self.session.scalars(
+                select(ProviderConfiguration)
+                .where(ProviderConfiguration.enabled.is_(True))
+                .order_by(ProviderConfiguration.provider_id)
+            )
+        )
+
+    def get(self, provider_id: str) -> ProviderConfiguration | None:
+        return self.session.scalar(
+            select(ProviderConfiguration).where(ProviderConfiguration.provider_id == provider_id)
+        )
+
+    def create(self, **values: object) -> ProviderConfiguration:
+        record = ProviderConfiguration(**values)
+        self.session.add(record)
+        self.session.commit()
+        self.session.refresh(record)
+        return record
+
+    def update(self, record: ProviderConfiguration, **values: object) -> ProviderConfiguration:
+        for key, value in values.items():
+            setattr(record, key, value)
+        self.session.commit()
+        self.session.refresh(record)
+        return record
+
+    def delete(self, record: ProviderConfiguration) -> None:
+        self.session.delete(record)
+        self.session.commit()
 
 
 class BudgetRepository:

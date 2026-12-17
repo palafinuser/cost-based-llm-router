@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorState, Skeleton } from "@/components/ui/States";
 import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
+import { ProviderManagementSection } from "@/components/ProviderManagementSection";
 
 export function SettingsPage() {
   const { toast } = useToast();
@@ -115,6 +116,9 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Cloud Providers & API Keys */}
+      <ProviderManagementSection />
 
       {/* Routing Preferences */}
       <Card>

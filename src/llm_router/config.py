@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     adaptive_min_samples: int = Field(default=3, ge=1)
     adaptive_feedback_weight: float = Field(default=0.20, ge=0.0, le=0.5)
     model_cache_ttl_seconds: int = Field(default=30, ge=0)
+    provider_encryption_key: str | None = None
+    cloud_provider_timeout_ms: int = Field(default=30000, gt=0)
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 

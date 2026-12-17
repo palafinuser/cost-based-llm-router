@@ -85,9 +85,34 @@ export function ModelsPage() {
     onError: (err: Error) => toast(err.message, "error"),
   });
 
+  const [editInPrice, setEditInPrice] = useState("");
+  const [editOutPrice, setEditOutPrice] = useState("");
+  const [editLatency, setEditLatency] = useState("");
+  const [editTier, setEditTier] = useState<"low" | "medium" | "high">("medium");
+
+  const openModelDetail = (m: ModelItem) => {
+    setSelectedModel(m);
+    setEditInPrice(m.input_price_per_million);
+    setEditOutPrice(m.output_price_per_million);
+    setEditLatency(String(m.expected_latency_ms));
+    setEditTier(m.quality_tier);
+  };
+
+  const updateModelMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: Parameters<typeof routerApi.updateModel>[1] }) =>
+      routerApi.updateModel(id, payload),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["models"] });
+      setSelectedModel(updated);
+      toast(`Updated ${updated.model_identifier}`, "success");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+
   const providerAvailMap = new Map(
     (providersQuery.data?.providers || []).map((p) => [p.name, p.available])
   );
+  const allProviders = Array.from(new Set((modelsQuery.data || []).map((m) => m.provider))).sort();
 
   const models = (modelsQuery.data || []).filter((m) => {
     if (providerFilter !== "all" && m.provider !== providerFilter) return false;
@@ -200,8 +225,11 @@ export function ModelsPage() {
           className="h-8 rounded-md border border-[var(--border-color)] bg-[var(--bg-card)] px-2.5 text-xs"
         >
           <option value="all">All providers</option>
-          <option value="mock">Mock</option>
-          <option value="ollama">Ollama</option>
+          {allProviders.map((prov) => (
+            <option key={prov} value={prov}>
+              {prov}
+            </option>
+          ))}
         </select>
         <select
           value={statusFilter}
@@ -256,11 +284,17 @@ export function ModelsPage() {
                         <td className="px-5 py-3">
                           <button
                             type="button"
-                            onClick={() => setSelectedModel(m)}
+                            onClick={() => openModelDetail(m)}
                             className="font-mono font-medium text-[#0070F3] hover:underline"
                           >
                             {m.model_identifier}
                           </button>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <Badge variant={m.provider === "mock" || m.provider === "ollama" ? "neutral" : "blue"}>
+                              {m.provider === "mock" || m.provider === "ollama" ? "Local" : "Cloud"}
+                            </Badge>
+                            {m.pricing_known === false && <Badge variant="warning">Pricing Unknown</Badge>}
+                          </div>
                         </td>
                         <td className="px-4 py-3 font-mono">{m.provider}</td>
                         <td className="px-4 py-3">
@@ -270,8 +304,14 @@ export function ModelsPage() {
                         </td>
                         <td className="px-4 py-3 capitalize">{m.quality_tier}</td>
                         <td className="px-4 py-3 font-mono">
-                          {formatCurrency(m.input_price_per_million)} /{" "}
-                          {formatCurrency(m.output_price_per_million)}
+                          {m.pricing_known === false ? (
+                            <span className="text-amber-600">Unknown</span>
+                          ) : (
+                            <>
+                              {formatCurrency(m.input_price_per_million)} /{" "}
+                              {formatCurrency(m.output_price_per_million)}
+                            </>
+                          )}
                         </td>
                         <td className="px-4 py-3 font-mono">{formatLatency(m.expected_latency_ms)}</td>
                         <td className="px-4 py-3">
@@ -330,7 +370,78 @@ export function ModelsPage() {
                 Context Window:{" "}
                 <span className="font-mono">{selectedModel.max_context_tokens.toLocaleString()}</span>
               </span>
+              <span className="ml-4 text-xs text-[var(--text-secondary)]">
+                Pricing Source: <span className="font-mono">{selectedModel.pricing_source || "manual"}</span>
+              </span>
             </div>
+
+            <form
+              className="grid grid-cols-2 gap-3 rounded-md border border-[var(--border-color)] bg-[var(--bg-page)] p-3 sm:grid-cols-5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateModelMutation.mutate({
+                  id: selectedModel.model_identifier,
+                  payload: {
+                    quality_tier: editTier,
+                    input_price_per_million: Number(editInPrice) || 0,
+                    output_price_per_million: Number(editOutPrice) || 0,
+                    pricing_known: true,
+                    pricing_source: "manual",
+                    expected_latency_ms: Number(editLatency) || 0,
+                  },
+                });
+              }}
+            >
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Input / 1M ($)</label>
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0"
+                  value={editInPrice}
+                  onChange={(e) => setEditInPrice(e.target.value)}
+                  className="h-8 w-full rounded border border-[var(--border-color)] bg-[var(--bg-card)] px-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Output / 1M ($)</label>
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0"
+                  value={editOutPrice}
+                  onChange={(e) => setEditOutPrice(e.target.value)}
+                  className="h-8 w-full rounded border border-[var(--border-color)] bg-[var(--bg-card)] px-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Latency (ms)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editLatency}
+                  onChange={(e) => setEditLatency(e.target.value)}
+                  className="h-8 w-full rounded border border-[var(--border-color)] bg-[var(--bg-card)] px-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Quality Tier</label>
+                <select
+                  value={editTier}
+                  onChange={(e) => setEditTier(e.target.value as "low" | "medium" | "high")}
+                  className="h-8 w-full rounded border border-[var(--border-color)] bg-[var(--bg-card)] px-2 text-xs"
+                >
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </div>
+              <div className="flex items-end">
+                <Button type="submit" size="sm" disabled={updateModelMutation.isPending}>
+                  Save Metadata
+                </Button>
+              </div>
+            </form>
 
             <div>
               <h4 className="mb-2 text-xs font-medium text-[var(--text-secondary)]">

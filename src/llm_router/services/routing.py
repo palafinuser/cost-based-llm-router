@@ -125,13 +125,17 @@ class RoutingEngine:
         *,
         task_category: str = "general",
         performance_stats: dict[str, ModelPerformanceStat] | None = None,
+        disabled_providers: set[str] | None = None,
     ) -> RoutingDecision:
         excluded: dict[str, str] = {}
         candidates: list[Candidate] = []
         minimum_quality = QUALITY_ORDER[REQUESTED_QUALITY[request.quality_requirement]]
         excluded_models = excluded_models or set()
+        disabled_providers = disabled_providers or set()
         for model in models:
-            reason = self._ineligible_reason(request, model, minimum_quality, excluded_models)
+            reason = self._ineligible_reason(
+                request, model, minimum_quality, excluded_models, disabled_providers
+            )
             if reason:
                 excluded[model.model_identifier] = reason
                 continue
@@ -175,13 +179,22 @@ class RoutingEngine:
         model: ModelConfiguration,
         minimum_quality: int,
         excluded: set[str],
+        disabled_providers: set[str],
     ) -> str | None:
         if model.model_identifier in excluded:
             return "excluded after provider failure"
+        if model.provider_name in disabled_providers:
+            return "provider is disabled"
         if request.model != "auto" and model.model_identifier != request.model:
             return "not the explicitly requested model"
         if not model.enabled:
             return "model is disabled"
+        if (
+            model.pricing_known is False
+            and request.model == "auto"
+            and (request.policy == "cost_first" or request.max_cost is not None)
+        ):
+            return "pricing is unknown"
         if model.quality_tier not in QUALITY_ORDER:
             return "invalid configured quality tier"
         if QUALITY_ORDER[model.quality_tier] < minimum_quality:

@@ -177,9 +177,12 @@ class ModelResponse(BaseModel):
     model_identifier: str
     provider: str
     model_name: str
+    display_name: str = ""
     quality_tier: str
     input_price_per_million: Decimal
     output_price_per_million: Decimal
+    pricing_known: bool = True
+    pricing_source: str = "manual"
     expected_latency_ms: int
     max_context_tokens: int
     capabilities: list[str]
@@ -281,3 +284,54 @@ class RuntimeSettingsResponse(BaseModel):
     ollama_embedding_model: str
     task_classification_enabled: bool
     model_cache_ttl_seconds: int
+
+
+class ProviderPresetResponse(BaseModel):
+    provider_type: str
+    display_name: str
+    default_base_url: str | None
+    requires_api_key: bool
+    supports_discovery: bool
+    description: str
+
+
+class ProviderConfigResponse(BaseModel):
+    provider_id: str
+    provider_type: str
+    display_name: str
+    base_url: str | None
+    has_api_key: bool
+    api_key_hint: str | None
+    enabled: bool
+    connection_status: str
+    last_error: str | None
+    last_connected_at: datetime | None
+    registered_model_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProviderConnectionTestResponse(BaseModel):
+    provider_id: str
+    status: str
+    message: str
+    http_status: int | None = None
+    latency_ms: int | None = None
+
+
+class DiscoveredCloudModelItem(BaseModel):
+    model_name: str
+    display_name: str
+    context_window: int | None = None
+    input_price_per_million: Decimal | None = None
+    output_price_per_million: Decimal | None = None
+    pricing_known: bool = False
+    capabilities: list[str] = Field(default_factory=list)
+    registered: bool = False
+    enabled: bool = False
+    model_identifiers: list[str] = Field(default_factory=list)
+
+
+class CloudModelDiscoveryResponse(BaseModel):
+    provider_id: str
+    models: list[DiscoveredCloudModelItem] = Field(default_factory=list)
