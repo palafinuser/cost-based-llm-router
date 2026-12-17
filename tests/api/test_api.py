@@ -63,3 +63,23 @@ def test_retryable_failure_falls_back_and_persists_attempts(client, session):
     assert body["routing"]["fallback_used"] is True
     attempts = RequestAttemptRepository(session).list_for_request(body["request_id"])
     assert [attempt.status for attempt in attempts] == ["failed", "completed"]
+
+
+def test_request_detail_and_runtime_settings(client):
+    chat_res = client.post("/chat", json={"prompt": "Detail check"})
+    assert chat_res.status_code == 200
+    req_id = chat_res.json()["request_id"]
+
+    detail = client.get(f"/requests/{req_id}")
+    assert detail.status_code == 200
+    assert detail.json()["request"]["request_id"] == req_id
+    assert len(detail.json()["attempts"]) == 1
+
+    missing = client.get("/requests/00000000-0000-0000-0000-000000000000")
+    assert missing.status_code == 404
+
+    orig = client.get("/settings").json()
+    patched = client.patch("/settings", json={"cache_enabled": False})
+    assert patched.status_code == 200
+    assert patched.json()["cache_enabled"] is False
+    client.patch("/settings", json={"cache_enabled": orig["cache_enabled"]})

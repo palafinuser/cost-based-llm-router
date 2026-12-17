@@ -253,3 +253,31 @@ class OllamaDiscoveredModel(BaseModel):
 class OllamaDiscoveryResponse(BaseModel):
     available: bool
     models: list[OllamaDiscoveredModel]
+
+
+class RequestAttemptItem(BaseModel):
+    id: int
+    model: str
+    provider: str
+    status: str
+    latency_ms: int | None
+    error_code: str | None
+    created_at: datetime
+
+
+class RequestDetailResponse(BaseModel):
+    request: RecentRequestItem
+    attempts: list[RequestAttemptItem] = Field(default_factory=list)
+
+
+class RuntimeSettingsResponse(BaseModel):
+    default_routing_policy: str
+    default_model: str
+    cache_enabled: bool
+    cache_ttl_seconds: int
+    semantic_cache_enabled: bool
+    semantic_cache_similarity_threshold: float
+    semantic_cache_ttl_seconds: int
+    ollama_embedding_model: str
+    task_classification_enabled: bool
+    model_cache_ttl_seconds: int

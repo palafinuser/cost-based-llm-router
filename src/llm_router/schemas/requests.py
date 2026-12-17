@@ -74,3 +74,15 @@ class ModelBenchmarkRequest(BaseModel):
     update_quality_tier: bool = False
     max_tokens: int = Field(default=64, gt=0, le=512)
     task_categories: list[str] | None = None
+
+
+class RuntimeSettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    default_routing_policy: (
+        Literal["cost_first", "balanced", "quality_first", "adaptive"] | None
+    ) = None
+    default_model: str | None = Field(default=None, min_length=1, max_length=128)
+    cache_enabled: bool | None = None
+    semantic_cache_enabled: bool | None = None
+    semantic_cache_similarity_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    task_classification_enabled: bool | None = None

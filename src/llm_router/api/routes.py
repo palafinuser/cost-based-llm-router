@@ -12,6 +12,7 @@ from llm_router.db.repositories import (
     FeedbackRepository,
     ModelRegistryRepository,
     PerformanceStatsRepository,
+    RequestAttemptRepository,
     RequestLogRepository,
 )
 from llm_router.db.session import database_is_available, get_db
@@ -25,6 +26,7 @@ from llm_router.schemas.requests import (
     ModelBenchmarkRequest,
     ModelRegisterRequest,
     ModelStatusUpdateRequest,
+    RuntimeSettingsUpdateRequest,
 )
 from llm_router.schemas.responses import (
     AnalyticsOverviewResponse,
@@ -45,7 +47,11 @@ from llm_router.schemas.responses import (
     PerformanceStatItem,
     ProvidersResponse,
     ProviderStatusItem,
+    RecentRequestItem,
     RecentRequestsResponse,
+    RequestAttemptItem,
+    RequestDetailResponse,
+    RuntimeSettingsResponse,
 )
 from llm_router.services.analytics import AnalyticsService
 from llm_router.services.benchmark import BenchmarkService
@@ -533,3 +539,96 @@ def submit_feedback(
         comment=saved.comment,
         created_at=saved.created_at,
     )
+
+
+@router.get(
+    "/requests/{request_id}",
+    response_model=RequestDetailResponse,
+    responses={404: {"model": ErrorResponse}},
+)
+def get_request_detail(
+    request_id: UUID,
+    db: Session = Depends(get_db),
+) -> RequestDetailResponse | JSONResponse:
+    record = RequestLogRepository(db).get_by_request_id(request_id)
+    if record is None:
+        error = ErrorResponse(
+            error=ErrorDetail(
+                code="REQUEST_NOT_FOUND",
+                message=f"Request '{request_id}' not found.",
+            )
+        )
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND, content=error.model_dump(mode="json")
+        )
+    attempts = RequestAttemptRepository(db).list_for_request(request_id)
+    return RequestDetailResponse(
+        request=RecentRequestItem(
+            request_id=record.request_id,
+            model=record.model,
+            provider=record.provider,
+            routing_policy=record.routing_policy,
+            routing_reason=record.routing_reason,
+            status=record.status,
+            estimated_cost=record.estimated_cost,
+            recorded_cost=record.recorded_cost,
+            avoided_cost=record.avoided_cost,
+            usage_source=record.usage_source,
+            input_tokens=record.input_tokens,
+            output_tokens=record.output_tokens,
+            total_tokens=record.total_tokens,
+            latency_ms=record.latency_ms,
+            cache_hit=record.cache_hit,
+            cache_type=record.cache_type,
+            fallback_used=record.fallback_used,
+            task_category=record.task_category,
+            task_complexity=record.task_complexity,
+            exploration_used=record.exploration_used,
+            error_code=record.error_code,
+            created_at=record.created_at,
+        ),
+        attempts=[
+            RequestAttemptItem(
+                id=a.id,
+                model=a.model,
+                provider=a.provider,
+                status=a.status,
+                latency_ms=a.latency_ms,
+                error_code=a.error_code,
+                created_at=a.created_at,
+            )
+            for a in attempts
+        ],
+    )
+
+
+def _to_settings_response(settings: Settings) -> RuntimeSettingsResponse:
+    return RuntimeSettingsResponse(
+        default_routing_policy=settings.default_routing_policy,
+        default_model=settings.default_model,
+        cache_enabled=settings.cache_enabled,
+        cache_ttl_seconds=settings.cache_ttl_seconds,
+        semantic_cache_enabled=settings.semantic_cache_enabled,
+        semantic_cache_similarity_threshold=settings.semantic_cache_similarity_threshold,
+        semantic_cache_ttl_seconds=settings.semantic_cache_ttl_seconds,
+        ollama_embedding_model=settings.ollama_embedding_model,
+        task_classification_enabled=settings.task_classification_enabled,
+        model_cache_ttl_seconds=settings.model_cache_ttl_seconds,
+    )
+
+
+@router.get("/settings", response_model=RuntimeSettingsResponse)
+def get_runtime_settings(
+    settings: Settings = Depends(get_settings),
+) -> RuntimeSettingsResponse:
+    return _to_settings_response(settings)
+
+
+@router.patch("/settings", response_model=RuntimeSettingsResponse)
+def update_runtime_settings(
+    request: RuntimeSettingsUpdateRequest,
+    settings: Settings = Depends(get_settings),
+) -> RuntimeSettingsResponse:
+    for field, value in request.model_dump(exclude_none=True).items():
+        setattr(settings, field, value)
+    return _to_settings_response(settings)
