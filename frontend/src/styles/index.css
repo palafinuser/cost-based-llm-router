@@ -5,10 +5,13 @@
 @import "@fontsource/geist-mono/400.css";
 @import "@fontsource/geist-mono/500.css";
 
-:root {
+/* Vercel Light (Default) */
+:root,
+[data-theme="light"] {
   --bg-page: #fafafa;
   --bg-card: #ffffff;
   --bg-subtle: #f4f4f5;
+  --bg-code: #f6f8fa;
   --text-primary: #171717;
   --text-secondary: #666666;
   --text-muted: #888888;
@@ -16,15 +19,57 @@
   --accent-blue: #0070f3;
 }
 
+/* Stripe Indigo (Crisp Light Enterprise) */
+[data-theme="indigo"] {
+  --bg-page: #f8fafc;
+  --bg-card: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-code: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --border-color: #e2e8f0;
+  --accent-blue: #4f46e5;
+}
+
+/* Vercel Dark */
+[data-theme="dark"],
 .dark {
   --bg-page: #0a0a0a;
   --bg-card: #111111;
   --bg-subtle: #1a1a1a;
+  --bg-code: #161616;
   --text-primary: #ededed;
   --text-secondary: #a1a1a1;
   --text-muted: #737373;
   --border-color: #262626;
   --accent-blue: #3291ff;
+}
+
+/* Linear / GitHub Slate Dark */
+[data-theme="slate"] {
+  --bg-page: #0d1117;
+  --bg-card: #161b22;
+  --bg-subtle: #21262d;
+  --bg-code: #0d1117;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted: #6e7681;
+  --border-color: #30363d;
+  --accent-blue: #58a6ff;
+}
+
+/* Nord Frost Dark */
+[data-theme="nord"] {
+  --bg-page: #2e3440;
+  --bg-card: #3b4252;
+  --bg-subtle: #434c5e;
+  --bg-code: #2b303b;
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #a3be8c;
+  --border-color: #4c566a;
+  --accent-blue: #88c0d0;
 }
 
 body {

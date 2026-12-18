@@ -238,4 +238,78 @@ describe("Cost-Based LLM Router Frontend", () => {
       );
     });
   });
+
+  it("renders fenced code blocks separately from prose in Playground", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const path = new URL(url).pathname;
+      if (path === "/chat" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            request_id: "22222222-2222-2222-2222-222222222222",
+            response: "Here is an example:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nUse it directly.",
+            routing: {
+              policy: "balanced",
+              requested_model: "auto",
+              selected_model: "mock-small",
+              provider: "mock",
+              reason: "Selected lowest balanced score.",
+              fallback_used: false,
+              expected_latency_ms: 200,
+              candidates: ["mock-small"],
+              excluded: {},
+            },
+            usage: { input_tokens: 4, output_tokens: 18, total_tokens: 22 },
+            estimated_cost: "0.0020",
+            actual_cost: "0.0024",
+            recorded_cost: "0.0024",
+            avoided_cost: null,
+            usage_source: "simulated",
+            latency_ms: 15,
+            cache_hit: false,
+            cache_type: null,
+            similarity_score: null,
+            finish_reason: "stop",
+            status: "completed",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (path === "/health") {
+        return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+      }
+      if (path === "/models") {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    window.history.pushState({}, "", "/playground");
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText("Prompt"), {
+      target: { value: "Write python add" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Run Request/i }));
+
+    expect(await screen.findByTestId("modular-code-block")).toBeInTheDocument();
+    expect(screen.getAllByTestId("modular-text-block").length).toBe(2);
+    expect(screen.getByRole("button", { name: "Copy python code" })).toBeInTheDocument();
+  });
+
+  it("switches dashboard color themes cleanly", async () => {
+    mockFetchHandlers();
+    window.history.pushState({}, "", "/");
+    render(<App />);
+
+    const select = await screen.findByLabelText("Color theme");
+    fireEvent.change(select, { target: { value: "nord" } });
+
+    expect(document.documentElement.getAttribute("data-theme")).toBe("nord");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    fireEvent.change(select, { target: { value: "indigo" } });
+    expect(document.documentElement.getAttribute("data-theme")).toBe("indigo");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
 });

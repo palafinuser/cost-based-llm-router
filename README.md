@@ -1,222 +1,178 @@
-# Cost-Aware Model Router
+# CENTSIBLE — Cost-Aware LLM Router (v2)
 
-A FastAPI middleware gateway that routes LLM requests across registered models using cost, quality, and latency constraints, reuses compatible responses via a PostgreSQL-backed exact cache, enforces global spending budgets, and exposes usage/cost analytics.
+<p align="center">
+  <strong>An intelligent, provider-agnostic LLM routing gateway with two-tier caching, atomic budget governance, adaptive UCB selection, and a React observability dashboard.</strong>
+</p>
 
-## Stack
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/PostgreSQL-17%20%2B%20pgvector-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17 + pgvector" />
+  <img src="https://img.shields.io/badge/React-19%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19 + TypeScript" />
+  <img src="https://img.shields.io/badge/Ollama-Local%20Inference-111111?style=flat-square" alt="Ollama" />
+  <img src="https://img.shields.io/badge/Tests-71%20Passed%20%7C%202%20Skipped-2EA44F?style=flat-square&logo=pytest&logoColor=white" alt="Pytest" />
+  <img src="https://img.shields.io/badge/Lint-Ruff%20Clean-D7FF64?style=flat-square&logo=ruff&logoColor=black" alt="Ruff" />
+</p>
 
-Python 3.12+, uv, FastAPI, Pydantic Settings, SQLAlchemy 2, PostgreSQL 17, Alembic, pytest, HTTPX, and Ruff.
+---
 
-## Local setup
+## Why CENTSIBLE?
+
+Calling a single flagship LLM for every prompt wastes budget on routine queries, leaves applications exposed to provider outages, and obscures real spend. **CENTSIBLE** sits between your applications and heterogeneous LLM providers as a deterministic, auditable middleware gateway:
+
+- **Constrained Policy & Adaptive Routing:** Filter models by quality tier, latency, capabilities, context length, and `max_cost`, then rank with `cost_first`, `balanced`, `quality_first`, or `adaptive` (Upper Confidence Bound).
+- **Two-Tier Response Caching:** Serve identical prompts in milliseconds via **SHA-256 exact caching**, and optionally reuse semantically equivalent responses via **PostgreSQL `pgvector` HNSW** + Ollama embeddings.
+- **Atomic Budget Governance:** Enforce global daily/monthly spending caps with PostgreSQL row-level locks (`SELECT ... FOR UPDATE`), rejecting over-budget calls (`HTTP 429`) before any provider is invoked.
+- **Local + Cloud Provider Abstraction:** Route seamlessly across `MockProvider`, local **Ollama**, **OpenAI-compatible** endpoints (OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Custom), **Anthropic**, and **Google Gemini**—with Fernet-encrypted API keys at rest.
+- **Transparent Accounting & Dashboard:** Separate `estimated_cost`, `recorded_cost`, and `avoided_cost` (`simulated`, `local`, `provider`, `estimated`, `cache`) in real time through an 8-page React + TypeScript dashboard.
+
+---
+
+## Architecture at a Glance
+
+```text
+React 19 + Vite UI (:5173)  ──HTTP/JSON──▶  FastAPI Gateway (:8000)
+                                                   │
+                                                   ▼
+                                         ChatService Orchestrator
+        ┌──────────────────┬───────────────────────┼──────────────────────┐
+        ▼                  ▼                       ▼                      ▼
+ RuleBasedClassifier  RoutingEngine          CacheService           BudgetService
+   (<1 ms, 7 tasks)   (Rules + UCB)      (Exact SHA-256 + HNSW)   (FOR UPDATE locks)
+                                                   │                      │
+                                                   ▼                      ▼
+                                           ProviderRegistry      PostgreSQL 17 + pgvector
+                                    (Mock | Ollama | Cloud APIs)     (11 ORM Tables)
+```
+
+---
+
+## Tech Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Backend Gateway** | Python 3.12+, FastAPI, Pydantic v2, Pydantic Settings, Uvicorn, HTTPX, Cryptography (Fernet) |
+| **Database & Vector** | PostgreSQL 17 (`pgvector/pgvector:pg17`), SQLAlchemy 2.x, `psycopg`, `pgvector`, Alembic (`0001`–`0007`) |
+| **Inference & Embeddings** | Ollama (`/api/chat`, `/api/tags`, `/api/embed` with `nomic-embed-text`), OpenAI-compatible, Anthropic, Gemini |
+| **Frontend Dashboard** | React 19, TypeScript, Vite 6, TailwindCSS 4, TanStack Query, React Router, Recharts, Lucide |
+| **Tooling & QA** | `uv`, Docker Compose, `pytest`, `vitest`, `ruff` |
+
+---
+
+## Quick Start
+
+### 1. Environment & Database
 
 ```powershell
 Copy-Item .env.example .env
-# Replace change_me in .env with a local password.
+# Update POSTGRES_PASSWORD, DATABASE_URL, and optional PROVIDER_ENCRYPTION_KEY in .env
+
 docker compose up -d db
 uv sync
 uv run alembic upgrade head
-uv run uvicorn llm_router.main:app --reload
 ```
 
-The API is available at `http://127.0.0.1:8000/docs`. Run checks with:
+### 2. Local Inference (Optional — Ollama)
 
 ```powershell
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest -p no:cacheprovider
+ollama serve
+ollama pull llama3.2:latest
+ollama pull nomic-embed-text   # Required only if SEMANTIC_CACHE_ENABLED=true
 ```
 
-## Endpoints
+### 3. Run Backend & Frontend
 
-### Core & Registry
-- `GET /health` — process health; never checks the database.
-- `GET /ready` — returns 200 only when PostgreSQL is reachable.
-- `POST /chat` — validates, routes, checks cache/budget, invokes provider (with fallback), and records usage.
-- `GET /models` — returns models from the persistent registry.
-- `POST /models` — registers or updates a model in `model_configurations` (e.g., local Ollama models).
-- `GET /providers` — returns availability for registered providers (`mock`, `ollama`).
-- `GET /providers/ollama/models` — discovers locally installed Ollama models (`GET /api/tags`) and shows registration/enabled status.
+```powershell
+# Terminal 1 — FastAPI Backend (Swagger UI at http://127.0.0.1:8000/docs)
+uv run uvicorn llm_router.main:app --reload
 
-### Caching
-- `POST /cache/cleanup` — deletes expired entries from `cache_entries` and returns `{"deleted_entries": N}`.
+# Terminal 2 — React + Vite Dashboard (http://127.0.0.1:5173)
+cd frontend
+npm install
+npm run dev
+```
 
-### Budget Management
-- `GET /budgets` — returns the global budget configuration and current period spending/remaining balance.
-- `PUT /budgets` — creates or updates the global budget (`limit`, `period`: `"daily"` | `"monthly"`, `enabled`).
-- `GET /budgets/usage` — returns configured budget, current spending, reserved amount, remaining budget, percentage consumed, processed request count, and rejected request count.
+---
 
-### Analytics
-- `GET /analytics/overview` — totals for requests, successes, failures, rejections, cache hits/rate, tokens, recorded cost, estimated cache savings, average latency, and fallbacks.
-- `GET /analytics/models` — per-model request count, token usage, recorded cost, average latency, and failure count.
-- `GET /analytics/usage` — daily aggregated request count, token usage, recorded cost, and cache hits.
-- `GET /analytics/recent-requests?limit=20&offset=0` — paginated request metadata (no prompt text or secrets).
+## Core Modules
 
-## Request Execution Flow
+### Routing Policies & Adaptive UCB
+1. **Eligibility Filtering (`RoutingEngine`):** Excludes disabled models/providers, models below `quality_requirement` (`basic`/`standard`/`high`), models exceeding `max_latency_ms` or `max_cost`, models missing `required_capabilities`, or prompts exceeding `max_context_tokens`.
+2. **Deterministic Policies:**
+   - `cost_first`: Lowest `estimated_cost` among eligible models.
+   - `quality_first`: Highest `quality_tier` (ties broken by lowest cost).
+   - `balanced`: Minimizes `0.65 * norm_cost + 0.35 * norm_latency`.
+3. **Adaptive Routing (`policy="adaptive"`):** Combines `RuleBasedTaskClassifier` (`general`, `coding`, `reasoning`, `mathematics`, `summarization`, `creative`, `extraction`) with an **Upper Confidence Bound (UCB)** bandit over observed EMA rewards (`model_performance_stats`), task priors, and user ratings (`request_feedback`).
 
-1. Validate the incoming `ChatRequest`.
-2. Run `RoutingEngine` to select an eligible model (`model: "auto"` or explicit model override).
-3. Check the exact-match response cache for the selected model and request parameters. On a hit, increment `hit_count`, record `avoided_cost` with `recorded_cost = 0` and `usage_source = "cache"`, and return without invoking a provider or reserving budget.
-4. On a cache miss, check and reserve the pre-call `estimated_cost` against the active global budget (`BudgetExceededError` returns HTTP 429 and logs `status="rejected"` without calling any provider).
-5. Invoke the selected provider. On retryable failures, release the failed reservation, select the next eligible fallback model, and re-verify the budget before invoking the fallback provider.
-6. Calculate `recorded_cost` from reported token usage and model pricing, settle the reservation, store successful responses in `cache_entries`, and persist the `request_logs` and `request_attempts` records.
+### Two-Tier Response Caching
+- **Tier 1 — Exact Cache (`cache_entries`):** Hashes normalized `prompt`, `model_identifier`, `model_name`, `provider`, `quality_requirement`, sorted `required_capabilities`, `temperature`, and `max_tokens` with SHA-256.
+- **Tier 2 — Semantic Cache (`semantic_cache_entries`):** Optional (`SEMANTIC_CACHE_ENABLED=true`). Embeds prompts with `nomic-embed-text` (768-d) and queries a `pgvector` HNSW cosine index (`similarity >= 0.95` default), strictly enforcing identical model and generation parameters. Degrades gracefully to a cache miss if Ollama or `pgvector` is unavailable.
 
-## Exact Response Caching
+### Multi-Provider & Encrypted Key Management
+- **Local & Mock:** `MockProvider` (deterministic testing) and `OllamaProvider` (local HTTP inference + model discovery).
+- **Cloud Presets:** `OpenAICompatibleProvider` (OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Custom), `AnthropicProvider` (Messages API), and `GeminiProvider` (Google Gemini API).
+- **At-Rest Security:** API keys are encrypted via `SecretEncryptor` (Fernet AES-128-CBC + HMAC-SHA256) using `PROVIDER_ENCRYPTION_KEY` and masked in all API responses.
 
-- **Cache Key:** Deterministic SHA-256 hash of normalized `prompt`, `model_identifier`, `model_name`, `provider`, `quality_requirement`, sorted `required_capabilities`, `temperature`, and `max_tokens`.
-- **TTL Configuration:** Controlled via `CACHE_ENABLED` (default `true`) and `CACHE_TTL_SECONDS` (default `3600` seconds) in `.env` / `Settings`.
-- **Correctness:** Expired entries are never returned; failed or empty responses are never cached; cache hits do not create `request_attempts` rows.
+### Atomic Budget Governance & Accounting
+- **Pre-Call Reservation:** `BudgetService` acquires a `FOR UPDATE` row lock on `budget_configurations`, rolls over expired daily/monthly windows, and reserves `estimated_cost` (or returns `HTTP 429 BUDGET_EXCEEDED`).
+- **Retryable Fallback:** On `ProviderUnavailableError`, `ProviderTimeoutError`, or `ProviderRateLimitError`, the reservation is released, the attempt is logged in `request_attempts`, and the next eligible candidate is tried.
+- **Honest Usage Labels:** Every request records `usage_source` as `"simulated"`, `"local"`, `"provider"`, `"estimated"`, or `"cache"` (`recorded_cost = 0`, savings tracked in `avoided_cost`).
 
-## Cost Accounting & Simulated Usage
+---
 
-- **Pre-call `estimated_cost`:** Computed from whitespace token approximation and `DEFAULT_OUTPUT_TOKENS` (default `32`) for routing and budget reservation.
-- **Post-call `recorded_cost`:** Computed from provider-reported `input_tokens` and `output_tokens` using the model registry's per-million-token pricing.
-- **Simulated vs. Local vs. Actual:** Mock provider usage is explicitly labeled `usage_source: "simulated"`. Local Ollama inference is labeled `usage_source: "local"` with `$0` API pricing by default. If a provider omits token counts, `recorded_cost` falls back to `estimated_cost` with `usage_source: "estimated"`. Cache hits record `recorded_cost: 0` and track savings separately in `avoided_cost` (`usage_source: "cache"`).
+## API Reference
+
+| Group | Endpoints |
+| :--- | :--- |
+| **Health & Chat** | `GET /health`, `GET /ready`, `POST /chat`, `GET /requests/{request_id}`, `POST /feedback` |
+| **Models & Benchmarks** | `GET /models`, `POST /models`, `PATCH /models/{id}`, `POST /models/{id}/benchmark`, `GET /models/{id}/benchmarks` |
+| **Providers** | `GET /providers`, `GET /providers/ollama/models`, `GET /providers/presets`, `GET/POST /providers/configs`, `PATCH/DELETE /providers/configs/{id}`, `POST /providers/configs/{id}/test`, `GET /providers/configs/{id}/models` |
+| **Cache & Budgets** | `POST /cache/cleanup`, `GET /budgets`, `PUT /budgets`, `GET /budgets/usage` |
+| **Analytics & Settings** | `GET /analytics/overview`, `GET /analytics/models`, `GET /analytics/usage`, `GET /analytics/recent-requests`, `GET /analytics/performance`, `GET/PATCH /settings` |
+
+---
+
+## Web Dashboard (`frontend/`)
+
+The React 19 + TypeScript + Vite SPA provides 8 dedicated views:
+`Overview` (`/`) · `Playground` (`/playground`) · `Models` (`/models`) · `Analytics` (`/analytics`) · `Costs` (`/costs`) · `Budgets` (`/budgets`) · `Activity` (`/activity`) · `Settings` (`/settings`)
+
+---
 
 ## Database Migrations
 
-- `0001_phase1` — `model_configurations` and `request_logs`.
-- `0002_registry` — model pricing/capabilities, routing metadata, `request_attempts`, and mock model seed data.
-- `0003_response_cache` — `cache_entries` table with unique `cache_key` and expiration index.
-- `0004_budgets_and_accounting` — `budget_configurations`, `budget_reservations`, and accounting columns on `request_logs`.
-- `0005_semantic_cache` — enables PostgreSQL `pgvector` extension (`CREATE EXTENSION IF NOT EXISTS vector`), adds `semantic_cache_entries` with `Vector(768)` + HNSW cosine index, and adds `request_logs.cache_type`.
-- `0006_intelligence_adaptive` — adds `task_scores`, `profile_source`, and `last_evaluated_at` to `model_configurations`; adds `task_category`, `task_complexity`, and `exploration_used` to `request_logs`; creates `benchmark_results`, `model_performance_stats`, and `request_feedback`.
+Managed via Alembic (`alembic/versions/`):
+- `0001_phase1_foundation` — `model_configurations` and `request_logs`
+- `0002_registry_routing` — pricing/capabilities, `request_attempts`, mock model seeds
+- `0003_response_cache` — `cache_entries` with unique SHA-256 `cache_key`
+- `0004_budgets_and_accounting` — `budget_configurations`, `budget_reservations`, accounting fields
+- `0005_semantic_cache` — `pgvector` extension, `semantic_cache_entries` (`Vector(768)` + HNSW index)
+- `0006_intelligence_adaptive` — `benchmark_results`, `model_performance_stats`, `request_feedback`, task metadata
+- `0007_cloud_providers` — `provider_configurations` (encrypted API keys) and model pricing metadata
 
-## Model Intelligence & Adaptive Routing
+---
 
-- **Task Classification (`RuleBasedTaskClassifier`):** Classifies incoming prompts into `general`, `coding`, `reasoning`, `mathematics`, `summarization`, `creative`, or `extraction` with complexity (`low`/`medium`/`high`) in `< 1 ms` without modifying the original prompt or calling an LLM.
-- **Benchmark Profiling (`POST /models/{id}/benchmark`):** Evaluates a registered model on a deterministic 7-category task suite, stores normalized `task_scores` (`0.0–1.0`), records `benchmark_results`, and optionally updates `quality_tier`.
-- **Adaptive Policy (`policy: "adaptive"`):** Applies all hard constraints first, then uses an Upper Confidence Bound (UCB) bandit over observed EMA performance (`model_performance_stats`), task-specific `task_scores`, normalized cost/latency, and bounded user feedback (`POST /feedback`).
-- **Explainability & Analytics:** `POST /chat` returns `routing.task_classification`, `routing.exploration_used`, and `routing.adaptive_scores`. `GET /analytics/performance` exposes per-model, per-task statistics.
+## Verification & Benchmarks
 
 ```powershell
-# Measure routing overhead
+# Backend lint, format check, and unit/API tests
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync pytest -p no:cacheprovider   # 71 passed, 2 skipped (live Ollama / PG gated)
+
+# Frontend unit/UI tests
+cd frontend && npm run test                   # 4 passed (Vitest)
+
+# Reproducible benchmark scripts
+uv run python scripts/benchmark_local.py --output benchmark_results.csv
+uv run python scripts/benchmark_semantic_cache.py --threshold 0.95
 uv run python scripts/benchmark_adaptive_overhead.py
 ```
 
-## Semantic Caching (pgvector + Ollama Embeddings)
-
-Semantic caching is an optional layer **behind** exact-match caching (disabled by default):
-
-1. **Exact Cache First:** `CacheService` checks `cache_entries` using the SHA-256 key. Exact hits return immediately (`cache_type="exact"`) without calling Ollama's embedding endpoint.
-2. **Embedding Generation:** If enabled (`SEMANTIC_CACHE_ENABLED=true`), `OllamaEmbeddingProvider` calls `POST /api/embed` with `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`).
-3. **Vector Similarity + Compatibility:** `SemanticCacheRepository` queries `semantic_cache_entries` using `pgvector` cosine distance (`<=>`), where `cosine_similarity = 1 - cosine_distance`. Candidate entries must satisfy `cosine_similarity >= SEMANTIC_CACHE_SIMILARITY_THRESHOLD` (default `0.95`), unexpired TTL (`SEMANTIC_CACHE_TTL_SECONDS`), and matching `model_identifier`, `model_name`, `provider`, `embedding_model`, `quality_requirement`, `required_capabilities`, `temperature`, and `max_tokens`.
-4. **Graceful Degradation:** If Ollama is offline, `nomic-embed-text` is missing, or `pgvector` is unavailable, semantic lookup logs a warning, falls back to a cache miss, and continues normal routing and provider execution.
-
-### Setup & Configuration
-
-```powershell
-# 1. Start pgvector-enabled PostgreSQL (compose.yaml uses pgvector/pgvector:pg17)
-docker compose up -d db
-uv run alembic upgrade head
-
-# 2. Pull the local embedding model in Ollama
-ollama pull nomic-embed-text
-```
-
-Environment variables in `.env`:
-
-- `SEMANTIC_CACHE_ENABLED=false` (set `true` to enable)
-- `SEMANTIC_CACHE_SIMILARITY_THRESHOLD=0.95`
-- `SEMANTIC_CACHE_TTL_SECONDS=3600`
-- `OLLAMA_EMBEDDING_MODEL=nomic-embed-text`
-- `OLLAMA_EMBEDDING_TIMEOUT_MS=10000`
-- `SEMANTIC_CACHE_EMBEDDING_DIMENSIONS=768`
-
-### Semantic Cache Benchmark & Threshold Tuning
-
-```powershell
-uv run python scripts/benchmark_semantic_cache.py --threshold 0.95
-```
-
-- Raise `SEMANTIC_CACHE_SIMILARITY_THRESHOLD` (e.g., `0.96–0.98`) if `false_positives > 0` on related-but-different prompts.
-- Lower it slightly (e.g., `0.90–0.93`) if paraphrased prompts miss too often.
-- Automated PostgreSQL `pgvector` integration tests can be run by setting `TEST_POSTGRES_URL` to a `pgvector`-enabled PostgreSQL connection string.
-
-## Example `curl` Commands
-
-```bash
-# 1. Configure a monthly global budget
-curl -X PUT http://127.0.0.1:8000/budgets \
-  -H "Content-Type: application/json" \
-  -d '{"limit": 10.0, "period": "monthly", "enabled": true}'
-
-# 2. Send a chat request (cache miss)
-curl -X POST http://127.0.0.1:8000/chat \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "Explain binary search.", "policy": "cost_first"}'
-
-# 3. Repeat the same request (cache hit)
-curl -X POST http://127.0.0.1:8000/chat \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "Explain binary search.", "policy": "cost_first"}'
-
-# 4. Inspect budget usage and analytics
-curl http://127.0.0.1:8000/budgets/usage
-curl http://127.0.0.1:8000/analytics/overview
-curl http://127.0.0.1:8000/analytics/models
-curl http://127.0.0.1:8000/analytics/usage
-curl "http://127.0.0.1:8000/analytics/recent-requests?limit=10&offset=0"
-
-# 5. Clean up expired cache entries
-curl -X POST http://127.0.0.1:8000/cache/cleanup
-```
-
-## Ollama Local Inference Setup
-
-1. **Install Ollama:** Download from [ollama.com](https://ollama.com) (or `winget install Ollama.Ollama` on Windows).
-2. **Start Ollama & pull a model:**
-   ```powershell
-   ollama serve
-   ollama pull llama3.2:1b
-   ollama list
-   ```
-3. **Check provider availability & discover local models:**
-   ```bash
-   curl http://127.0.0.1:8000/providers
-   curl http://127.0.0.1:8000/providers/ollama/models
-   ```
-4. **Register a local Ollama model with the router:**
-   ```bash
-   curl -X POST http://127.0.0.1:8000/models \
-     -H "Content-Type: application/json" \
-     -d '{
-       "model_identifier": "ollama-llama3.2-1b",
-       "provider_name": "ollama",
-       "model_name": "llama3.2:1b",
-       "quality_tier": "medium",
-       "expected_latency_ms": 800,
-       "max_context_tokens": 8192,
-       "capabilities": ["chat"],
-       "enabled": true
-     }'
-   ```
-5. **Submit a prompt to the local model:**
-   ```bash
-   curl -X POST http://127.0.0.1:8000/chat \
-     -H "Content-Type: application/json" \
-     -d '{"prompt": "Explain binary search in two sentences.", "model": "ollama-llama3.2-1b"}'
-   ```
-
-## Streamlit Testing Interface
-
-Install frontend dependencies and launch Streamlit (while FastAPI is running on `http://127.0.0.1:8000`):
-
-```powershell
-uv pip install -r frontend/requirements.txt
-uv run streamlit run frontend/app.py
-```
-
-Pages included: **Playground**, **Analytics**, **History**, **Budget and Cache**, and **Models**.
-
-## Local Benchmark Script
-
-Compare `mock-small`, `mock-large`, registered Ollama models, and `auto` routing policies on a fixed 5-prompt set:
-
-```powershell
-uv run python scripts/benchmark_local.py --output benchmark_results.csv
-```
+---
 
 ## Troubleshooting
 
-- **Ollama shows `available: false`:** Ensure `ollama serve` is running on `http://localhost:11434` (or update `OLLAMA_BASE_URL` in `.env`). Mock routing continues to work even when Ollama is offline.
-- **Ollama request times out:** Increase `OLLAMA_TIMEOUT_MS` in `.env` (default `30000`) for larger models or cold model loads.
-- **Database connection errors on `/ready`:** Ensure PostgreSQL is running (`docker compose up -d db`) and `uv run alembic upgrade head` has been applied.
+- **Ollama shows `available: false`:** Ensure `ollama serve` is running at `http://localhost:11434` (or update `OLLAMA_BASE_URL`). `MockProvider` and cloud providers remain operational when Ollama is offline.
+- **Database `/ready` returns 503:** Verify Docker PostgreSQL is running (`docker compose up -d db`) and migrations are applied (`uv run alembic upgrade head`).
+- **Cloud API key encryption error:** Set `PROVIDER_ENCRYPTION_KEY` in `.env` before saving cloud provider credentials.

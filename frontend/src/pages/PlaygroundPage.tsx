@@ -7,6 +7,7 @@ import { formatCurrency, formatLatency, formatTokens } from "@/lib/utils";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
+import { ModularResponse } from "@/components/ModularResponse";
 import { useToast } from "@/components/ui/Toast";
 import { InfoTooltip } from "@/components/ui/Tooltip";
 
@@ -31,6 +32,7 @@ export function PlaygroundPage() {
   const [showExplain, setShowExplain] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedResponse, setCopiedResponse] = useState(false);
+  const [rawView, setRawView] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState(false);
 
   useEffect(() => {
@@ -355,6 +357,13 @@ export function PlaygroundPage() {
                 <Button
                   variant="ghost"
                   size="sm"
+                  onClick={() => setRawView((v) => !v)}
+                >
+                  {rawView ? "Modular" : "Raw"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={() => handleCopy(lastResult.response, "response")}
                 >
                   {copiedResponse ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -363,9 +372,13 @@ export function PlaygroundPage() {
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="whitespace-pre-wrap rounded-md border border-[var(--border-color)] bg-[var(--bg-page)] p-4 text-sm leading-relaxed">
-                {lastResult.response}
-              </div>
+              {rawView ? (
+                <div className="whitespace-pre-wrap rounded-md border border-[var(--border-color)] bg-[var(--bg-page)] p-4 font-mono text-xs leading-relaxed">
+                  {lastResult.response}
+                </div>
+              ) : (
+                <ModularResponse content={lastResult.response} />
+              )}
 
               {/* Concise routing summary */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">

@@ -8,16 +8,15 @@ import {
   DollarSign,
   LayoutDashboard,
   Menu,
-  Moon,
+  Palette,
   Settings,
   ShieldAlert,
-  Sun,
   Terminal,
   X,
 } from "lucide-react";
 import { routerApi } from "@/services/api";
 import { cn } from "@/lib/utils";
-import { useTheme } from "@/hooks/useTheme";
+import { THEME_OPTIONS, useTheme, type Theme } from "@/hooks/useTheme";
 
 const NAV_ITEMS = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
@@ -32,7 +31,7 @@ const NAV_ITEMS = [
 
 export function AppLayout({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
 
   const healthQuery = useQuery({
     queryKey: ["health"],
@@ -91,8 +90,27 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </nav>
       </div>
 
-      <div className="border-t border-[var(--border-color)] p-3">
-        <div className="flex items-center justify-between rounded-md px-2 py-1.5 text-xs">
+      <div className="space-y-2 border-t border-[var(--border-color)] p-3">
+        <div className="flex items-center justify-between gap-2 rounded-md px-2 py-1">
+          <span className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+            <Palette className="h-3.5 w-3.5 text-[var(--accent-blue)]" />
+            Theme
+          </span>
+          <select
+            aria-label="Color theme"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as Theme)}
+            className="h-7 rounded border border-[var(--border-color)] bg-[var(--bg-page)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
+          >
+            {THEME_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center justify-between rounded-md px-2 py-1 text-xs">
           <div className="flex items-center gap-2">
             <span
               className={cn(
@@ -112,14 +130,6 @@ export function AppLayout({ children }: { children: ReactNode }) {
                   : "API Offline"}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-            aria-label="Toggle theme"
-          >
-            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-          </button>
         </div>
       </div>
     </div>
